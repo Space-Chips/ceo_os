@@ -63,6 +63,18 @@ class AppColors {
   static const Color error = Color(0xFFEA5E67);
   static const Color info = Color(0xFF4F8CFF);
 
+  // The paywall: a night surface and its one light (L29). Fixed in every
+  // theme, like the Blackout card it answers: the eclipse puts the light out,
+  // the paywall's sunrise brings it back.
+  static const Color paywallSky = Color(0xFF1B1815);
+  static const Color paywallGround = Color(0xFF0A0908);
+  static const Color paywallAccent = Color(0xFFFFB04E);
+  static const Color paywallAccentLight = Color(0xFFFFD48A);
+  static const Color paywallInk = Color(0xFF1C1206);
+  static const Color paywallLabel = Color(0xFFF7F4EF);
+  static const Color paywallSecondary = Color(0xFFABA59C);
+  static const Color paywallTertiary = Color(0xFF8C867D);
+
   static Color get chartA => accentLight;
   static Color get chartB => accent;
   static Color get chartC => warning;
@@ -70,6 +82,46 @@ class AppColors {
 
   static Color get focusPrimary => ThemeRuntime.preset.semantic.focusRing;
   static Color get focusSecondary => accentLight;
+
+  /// The fill of a screen's main button, top to bottom.
+  ///
+  /// The accent where the theme has a colour. Where the theme is grey, the
+  /// text colour instead: a grey button reads as one that is switched off,
+  /// which is what Carbon's silver accent made of every main button.
+  static List<Color> get primaryActionFill {
+    if (isMonochromeAccent) {
+      return [label, Color.lerp(label, focusPrimary, 0.22)!];
+    }
+    return [focusSecondary, focusPrimary];
+  }
+
+  /// The theme's accent is a grey (Carbon): it cannot mark anything as
+  /// chosen or live, so the text colour does that instead.
+  static bool get isMonochromeAccent => _saturation(focusPrimary) < 0.2;
+
+  static double _saturation(Color color) {
+    final max = [color.r, color.g, color.b].reduce((a, b) => a > b ? a : b);
+    final min = [color.r, color.g, color.b].reduce((a, b) => a < b ? a : b);
+    return max == 0 ? 0.0 : (max - min) / max;
+  }
+
+  /// The label colour with the most contrast on [colors]: white on a deep fill,
+  /// near-black ink on a light one. White and ink give the same contrast at a
+  /// relative luminance of about 0.19, so that is where the label switches: a
+  /// silver or orange key never carries an unreadable white label.
+  static Color inkOn(List<Color> colors) {
+    final luminance =
+        colors.map((c) => c.computeLuminance()).reduce((a, b) => a + b) /
+        colors.length;
+    return luminance > 0.19 ? const Color(0xFF0E0F12) : onAccent;
+  }
+
+  /// [color] with its hue taken out, at the same lightness.
+  static Color neutralized(Color color) {
+    final grey = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
+    return Color.from(alpha: color.a, red: grey, green: grey, blue: grey);
+  }
+
   static const Color ceoPrimary = Color(0xFFFFB04E);
   static const Color ceoSecondary = Color(0xFFFFD48A);
 

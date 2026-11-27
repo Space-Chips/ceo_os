@@ -1,34 +1,44 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/access/screen_time_home.dart';
 import 'package:provider/provider.dart';
 
 import '../../components/components.dart';
 import '../../core/models/user_models.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/theme_provider.dart';
-import '../../core/repositories/premium_repository.dart';
 import '../../core/repositories/user_repository.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/rank_art.dart';
 import '../../components/ambient_backdrop.dart';
+import '../../components/skeleton.dart';
 
 enum _BoardTab { global, friends }
 
 class LeaderboardScreen extends StatefulWidget {
-  const LeaderboardScreen({super.key});
+  const LeaderboardScreen({super.key, this.users});
+
+  /// Where the board, the friends and the names are read. The repository
+  /// unless a test says otherwise.
+  final UserRepository? users;
 
   @override
   State<LeaderboardScreen> createState() => _LeaderboardScreenState();
 }
 
 class _LeaderboardScreenState extends State<LeaderboardScreen> {
-  final UserRepository _repository = UserRepository();
-  final PremiumRepository _premiumRepository = PremiumRepository();
+  late final UserRepository _repository = widget.users ?? UserRepository();
 
   _BoardTab _tab = _BoardTab.friends;
-  bool _loading = true;
+
+  /// Set once the first read is done. Until then the page stands as its
+  /// skeleton; it never goes back to it.
+  bool _hasLoaded = false;
+
+  /// Whether the global board has been read once, here or on an earlier visit.
+  bool _globalRead = false;
   List<LeaderboardEntry> _global = const [];
   List<FriendConnection> _friends = const [];
   Map<String, String> _identityLabels = const {};
@@ -37,6 +47,21 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   @override
   void initState() {
     super.initState();
+    // The board and the friends the device holds are on the first frame (L39);
+    // the reads below only bring them up to date.
+    // The page opens on the friends, which the device knows; the global board
+    // is other people's, and a device that never read it keeps its bones until
+    // it does.
+    final global = _repository.peekLeaderboard();
+    final friends = _repository.peekFriendConnections();
+    if (friends != null) {
+      _apply(
+        global ?? const [],
+        friends,
+        _repository.peekIdentityLabels(),
+        globalRead: global != null,
+      );
+    }
     _load();
   }
 
@@ -66,39 +91,40 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   }
 
   Future<void> _load() async {
-    if (mounted) setState(() => _loading = true);
-    final premiumCheck = await _premiumRepository.canAccessLeaderboard();
-    final hasPremiumAccess = premiumCheck.allowed;
-    if (!hasPremiumAccess) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-      await showPremiumGateDialog(context, premiumCheck);
-      return;
-    }
     await _repository.refreshLeaderboardForMe();
-    final me = await _repository.getProfile().then((v) => v?.id);
-    final globalRaw = await _repository.getLeaderboard();
-    final friends = await _repository.getFriendConnections();
-    final ranked = globalRaw.where((e) => e.optedIn).toList()
-      ..sort((a, b) {
+    final (globalRaw, friends) = await (
+      _repository.getLeaderboard(),
+      _repository.getFriendConnections(),
+    ).wait;
+    final labels = await _repository.getPublicIdentityLabelsByUserIds(
+      _ranked(globalRaw).map((e) => e.createdBy),
+    );
+    if (!mounted) return;
+    setState(() => _apply(globalRaw, friends, labels, globalRead: true));
+  }
+
+  static List<LeaderboardEntry> _ranked(List<LeaderboardEntry> entries) =>
+      entries.where((e) => e.optedIn).toList()..sort((a, b) {
         final byLevel = (b.rankLevel ?? 0).compareTo(a.rankLevel ?? 0);
         if (byLevel != 0) return byLevel;
         final byStreak = (b.winStreak ?? 0).compareTo(a.winStreak ?? 0);
         if (byStreak != 0) return byStreak;
         return a.createdBy.compareTo(b.createdBy);
       });
-    final labels = await _repository.getPublicIdentityLabelsByUserIds(
-      ranked.map((e) => e.createdBy),
-    );
 
-    if (!mounted) return;
-    setState(() {
-      _myUserId = me;
-      _global = ranked;
-      _friends = friends;
-      _identityLabels = labels;
-      _loading = false;
-    });
+  void _apply(
+    List<LeaderboardEntry> global,
+    List<FriendConnection> friends,
+    Map<String, String> labels, {
+    required bool globalRead,
+  }) {
+    _globalRead = globalRead;
+    // Your own id is the session's: no read needed to know who you are.
+    _myUserId = _repository.currentUserIdOrNull;
+    _global = _ranked(global);
+    _friends = friends;
+    _identityLabels = labels;
+    _hasLoaded = true;
   }
 
   String _identity(LeaderboardEntry entry) {
@@ -143,20 +169,21 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
 
   Future<void> _inviteFriends() async {
     final inviter = _myUserId ?? 'invite';
-    final appStoreUrl = 'https://apps.apple.com/app/id123456789?ref=$inviter';
-    const text = 'Join me on CEO Compass to compare progress and win streaks: ';
-    await Clipboard.setData(ClipboardData(text: '$text$appStoreUrl'));
+    final appStoreUrl = 'https://apps.apple.com/app/id6760942950?ref=$inviter';
+    await Clipboard.setData(
+      ClipboardData(text: '${_t('l16_invite_share_text')} $appStoreUrl'),
+    );
     if (!mounted) return;
     await showCupertinoDialog<void>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Invite Ready'),
-        content: const Text('Invite link copied to clipboard.'),
+        title: Text(_t('l16_invite_ready')),
+        content: Text(_t('l16_invite_link_copied')),
         actions: [
           CupertinoDialogAction(
             isDefaultAction: true,
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('OK'),
+            child: Text(_t('ok')),
           ),
         ],
       ),
@@ -170,70 +197,72 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     return CupertinoPageScaffold(
       backgroundColor: AppColors.background,
       child: AmbientBackdrop(
-        child: _loading
-            ? Center(
-                child: CupertinoActivityIndicator(
-                  color: AppColors.primaryOrange,
-                ),
-              )
-            : SafeArea(
-                child: Stack(
-                  children: [
-                    ListView(
-                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 110),
-                      children: [
-                        _topBar(),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Icon(
-                              CupertinoIcons.rosette,
-                              size: 32,
-                              color: AppColors.rankAccent,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                _t('leaderboard_title'),
-                                style: AppTypography.largeTitle.copyWith(
-                                  fontSize: 32,
-                                  color: AppColors.label,
-                                  fontWeight: FontWeight.w700,
-                                  height: 0.95,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        _tabs(),
-                        const SizedBox(height: 16),
-                        if (_tab == _BoardTab.global) ..._globalBody(),
-                        if (_tab == _BoardTab.friends) ..._friendsBody(),
-                      ],
-                    ),
-                    Builder(
-                      builder: (_) {
-                        final myPosition = _myGlobalPosition();
-                        final myEntry = _myGlobalEntry();
-                        if (myPosition == null || myEntry == null) {
-                          return const SizedBox.shrink();
-                        }
-                        return Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: _yourPositionBar(
-                            position: myPosition,
-                            entry: myEntry,
-                          ),
-                        );
-                      },
-                    ),
-                  ],
+        child: SafeArea(
+          child: SkeletonSwap(
+            loading: !_hasLoaded,
+            // The position bar is drawn below the board, never over it: the
+            // last row and the invitation stay clear of it on every phone.
+            skeleton: (_) => Column(
+              children: [
+                Expanded(child: _board(loaded: false)),
+                _yourPositionBar(),
+              ],
+            ),
+            child: (_) {
+              final myPosition = _myGlobalPosition();
+              final myEntry = _myGlobalEntry();
+              return Column(
+                children: [
+                  Expanded(child: _board(loaded: true)),
+                  if (myPosition != null && myEntry != null)
+                    _yourPositionBar(position: myPosition, entry: myEntry),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The board, or before the first read its skeleton: the bar, the title, the
+  /// tabs and the frame of each row are real; who stands in each row is a
+  /// bone, for a typical number of rows.
+  Widget _board({required bool loaded}) {
+    return ListView(
+      physics: loaded ? null : const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+      children: [
+        _topBar(),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Icon(
+              CupertinoIcons.rosette,
+              size: 32,
+              color: AppColors.rankAccent,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _t('leaderboard_title'),
+                style: AppTypography.largeTitle.copyWith(
+                  fontSize: 32,
+                  color: AppColors.label,
+                  fontWeight: FontWeight.w700,
+                  height: 0.95,
                 ),
               ),
-      ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _tabs(),
+        const SizedBox(height: 16),
+        if (_tab == _BoardTab.global)
+          ..._globalBody(loaded: loaded && _globalRead),
+        if (_tab == _BoardTab.friends) ..._friendsBody(loaded: loaded),
+      ],
     );
   }
 
@@ -245,7 +274,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
           CupertinoButton(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             minimumSize: Size.zero,
-            onPressed: () => context.go('/screen-time-manager'),
+            onPressed: () => goToScreenTimeHome(context),
             child: Row(
               children: [
                 Icon(
@@ -365,7 +394,18 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     );
   }
 
-  List<Widget> _globalBody() {
+  /// Lengths of the placeholder names and rank lines, as a share of their
+  /// column: uneven, like real names.
+  static const List<(double, double)> _rowBoneWidths = [
+    (0.46, 0.7),
+    (0.62, 0.6),
+    (0.38, 0.74),
+    (0.54, 0.58),
+    (0.42, 0.66),
+    (0.58, 0.62),
+  ];
+
+  List<Widget> _globalBody({required bool loaded}) {
     return [
       Text(
         _t('leaderboard_top_performers'),
@@ -377,7 +417,16 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
         ),
       ),
       const SizedBox(height: 10),
-      if (_global.isEmpty)
+      if (!loaded)
+        Skeleton(
+          child: Column(
+            children: [
+              for (final (i, widths) in _rowBoneWidths.indexed)
+                _boardRow(index: i + 1, boneWidths: widths),
+            ],
+          ),
+        )
+      else if (_global.isEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 90),
           child: Center(
@@ -391,72 +440,101 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
           ),
         )
       else
-        ..._global.take(20).toList().asMap().entries.map((entry) {
-          final index = entry.key + 1;
-          final row = entry.value;
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _LeaderboardPressScale(
-              onTap: () {},
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: _leaderboardRowDecoration(
-                  borderColor: _positionBorderColor(index),
-                ),
-                child: Row(
-                  children: [
-                    _positionBadge(index),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _identity(row),
-                            style: AppTypography.callout.copyWith(
-                              fontSize: 14,
-                              color: AppColors.label,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          _rankSummary(
-                            row.rankName ?? _t('rank_asleep'),
-                            row.winStreak ?? 0,
-                          ),
-                        ],
-                      ),
-                    ),
-                    _levelBadge(row.rankLevel ?? 1),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }),
+        ..._global.take(20).toList().asMap().entries.map(
+          (entry) => _boardRow(
+            index: entry.key + 1,
+            name: _identity(entry.value),
+            rankName: entry.value.rankName ?? _t('rank_asleep'),
+            streak: entry.value.winStreak ?? 0,
+            level: entry.value.rankLevel ?? 1,
+          ),
+        ),
     ];
   }
 
-  List<Widget> _friendsBody() {
+  /// One row of the board. Without a [name] (not read yet) its frame and
+  /// position are drawn and who stands there is bones of [boneWidths].
+  Widget _boardRow({
+    required int index,
+    String? name,
+    String? rankName,
+    int streak = 0,
+    int? level,
+    (double, double) boneWidths = (0.5, 0.65),
+  }) {
+    final nameStyle = AppTypography.callout.copyWith(
+      fontSize: 14,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: _LeaderboardPressScale(
+        onTap: () {},
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: _leaderboardRowDecoration(
+            borderColor: _positionBorderColor(index),
+          ),
+          child: Row(
+            children: [
+              _positionBadge(index),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (name == null)
+                      FractionallySizedBox(
+                        widthFactor: boneWidths.$1,
+                        child: Bone.text(nameStyle),
+                      )
+                    else
+                      Text(name, style: nameStyle),
+                    const SizedBox(height: 3),
+                    _rankSummary(
+                      name == null ? null : rankName,
+                      streak,
+                      boneWidth: boneWidths.$2,
+                    ),
+                  ],
+                ),
+              ),
+              _levelBadge(name == null ? null : level ?? 1),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _friendsBody({required bool loaded}) {
+    final countStyle = AppTypography.callout.copyWith(
+      fontSize: 20,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
     return [
       Row(
         children: [
           Icon(CupertinoIcons.person_2, size: 24, color: AppColors.accentIcon),
           const SizedBox(width: 8),
-          Text(
-            _t(
-              'leaderboard_your_friends_count',
-            ).replaceAll('{count}', '${_friends.length}'),
-            style: AppTypography.callout.copyWith(
-              fontSize: 20,
-              color: AppColors.label,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
+          if (loaded)
+            Text(
+              _t(
+                'leaderboard_your_friends_count',
+              ).replaceAll('{count}', '${_friends.length}'),
+              style: countStyle,
+            )
+          else
+            _friendsCountBone(countStyle),
         ],
       ),
       const SizedBox(height: 12),
-      if (_friends.isEmpty)
+      if (!loaded)
+        for (final (i, widths) in _rowBoneWidths.take(3).indexed)
+          _boardRow(index: i + 1, boneWidths: widths)
+      else if (_friends.isEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 70),
           child: Column(
@@ -487,55 +565,59 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
           ),
         )
       else
-        ..._friends.asMap().entries.map((entry) {
-          final index = entry.key + 1;
-          final row = entry.value;
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _LeaderboardPressScale(
-              onTap: () {},
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: _leaderboardRowDecoration(
-                  borderColor: _positionBorderColor(index),
-                ),
-                child: Row(
-                  children: [
-                    _positionBadge(index),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _friendLabel(row),
-                            style: AppTypography.callout.copyWith(
-                              fontSize: 14,
-                              color: AppColors.label,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          _rankSummary(
-                            row.friendRankName ?? _t('rank_asleep'),
-                            row.friendWinStreak ?? 0,
-                          ),
-                        ],
-                      ),
-                    ),
-                    _levelBadge(row.friendRankLevel ?? 1),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }),
+        ..._friends.asMap().entries.map(
+          (entry) => _boardRow(
+            index: entry.key + 1,
+            name: _friendLabel(entry.value),
+            rankName: entry.value.friendRankName ?? _t('rank_asleep'),
+            streak: entry.value.friendWinStreak ?? 0,
+            level: entry.value.friendRankLevel ?? 1,
+          ),
+        ),
       const SizedBox(height: 14),
-      _LeaderboardActionButton(label: 'Invite Friends', onTap: _inviteFriends),
+      // The invitation carries the account's id, which the first read brings:
+      // the button is shown at once but answers only then.
+      IgnorePointer(
+        ignoring: !loaded,
+        child: _LeaderboardActionButton(
+          label: _t('l16_invite_friends'),
+          onTap: _inviteFriends,
+        ),
+      ),
     ];
   }
 
-  Widget _positionBadge(int index) {
+  /// The friends title before they are read: its words are real; the count
+  /// and its parentheses are one bone, so nothing reads as an empty count.
+  Widget _friendsCountBone(TextStyle style) {
+    final template = _t('leaderboard_your_friends_count');
+    final at = template.indexOf('{count}');
+    if (at < 0) return Text(template, style: style);
+    final open = template.lastIndexOf('(', at);
+    final close = template.indexOf(')', at);
+    final hasParens = open >= 0 && close > at;
+    final before = template.substring(0, hasParens ? open : at).trimRight();
+    final after = template.substring(
+      hasParens ? close + 1 : at + '{count}'.length,
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(before, style: style),
+        const SizedBox(width: 6),
+        Bone.text(style, width: 26),
+        if (after.trim().isNotEmpty) Text(after, style: style),
+      ],
+    );
+  }
+
+  /// A position in its disc; a bone inside the disc while [index] is not read.
+  Widget _positionBadge(int? index) {
+    final style = AppTypography.caption1.copyWith(
+      fontSize: 14,
+      color: AppColors.label,
+      fontWeight: FontWeight.w700,
+    );
     return Container(
       width: 32,
       height: 32,
@@ -544,20 +626,15 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
         color: AppColors.topBarControlBackground,
         border: Border.all(
           color:
-              _positionBorderColor(index) ??
+              (index == null ? null : _positionBorderColor(index)) ??
               AppColors.topBarControlBackground.withValues(alpha: 0),
           width: 1,
         ),
       ),
       alignment: Alignment.center,
-      child: Text(
-        '$index',
-        style: AppTypography.caption1.copyWith(
-          fontSize: 14,
-          color: AppColors.label,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
+      child: index == null
+          ? Bone.text(style, width: 10)
+          : Text('$index', style: style),
     );
   }
 
@@ -586,21 +663,22 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     return null;
   }
 
-  Widget _levelBadge(int level) {
+  /// The level, in its pill; a bone inside the pill while [level] is not read.
+  Widget _levelBadge(int? level) {
+    final style = AppTypography.caption2.copyWith(
+      fontSize: 12,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: AppColors.topBarControlBackground,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Text(
-        'L$level',
-        style: AppTypography.caption2.copyWith(
-          fontSize: 12,
-          color: AppColors.label,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
+      child: level == null
+          ? Bone.text(style, width: 15)
+          : Text('L$level', style: style),
     );
   }
 
@@ -623,10 +701,9 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     );
   }
 
-  Widget _yourPositionBar({
-    required int position,
-    required LeaderboardEntry entry,
-  }) {
+  /// The account's own row, under the board. Before the first read its
+  /// label and frame are real and where it stands is bones.
+  Widget _yourPositionBar({int? position, LeaderboardEntry? entry}) {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
@@ -660,7 +737,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  _positionBadge(position),
+                  _positionBadge(entry == null ? null : position),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
@@ -672,13 +749,14 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
                       ),
                     ),
                   ),
-                  _levelBadge(entry.rankLevel ?? 1),
+                  _levelBadge(entry == null ? null : entry.rankLevel ?? 1),
                 ],
               ),
               const SizedBox(height: 4),
               _rankSummary(
-                entry.rankName ?? _t('rank_asleep'),
-                entry.winStreak ?? 0,
+                entry == null ? null : entry.rankName ?? _t('rank_asleep'),
+                entry?.winStreak ?? 0,
+                boneWidth: 0.6,
               ),
             ],
           ),
@@ -687,21 +765,40 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
     );
   }
 
-  Widget _rankSummary(String rankName, int streak) {
+  /// The rank and the streak on one line; bones of [boneWidth] (a share of
+  /// the line) while [rankName] is not read.
+  Widget _rankSummary(String? rankName, int streak, {double boneWidth = 0.65}) {
+    final style = AppTypography.footnote.copyWith(
+      fontSize: 13,
+      color: AppColors.secondaryLabel.withValues(alpha: 0.72),
+    );
     return Row(
       children: [
-        RankArt(rankName: rankName, size: RankArtSize.xs, dimension: 16),
+        if (rankName == null)
+          const SizedBox.square(
+            dimension: 16,
+            child: Center(child: Bone.circle(size: 14)),
+          )
+        else
+          RankArt(rankName: rankName, size: RankArtSize.xs, dimension: 16),
         const SizedBox(width: 6),
         Expanded(
-          child: Text(
-            '$rankName • $streak day streak',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: AppTypography.footnote.copyWith(
-              fontSize: 13,
-              color: AppColors.secondaryLabel.withValues(alpha: 0.72),
-            ),
-          ),
+          child: rankName == null
+              ? Align(
+                  alignment: Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: boneWidth,
+                    child: Bone.text(style),
+                  ),
+                )
+              : Text(
+                  _t('l16_rank_streak_line')
+                      .replaceAll('{rank}', rankName)
+                      .replaceAll('{streak}', '$streak'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: style,
+                ),
         ),
       ],
     );

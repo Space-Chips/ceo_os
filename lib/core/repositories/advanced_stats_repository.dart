@@ -23,7 +23,8 @@ class AdvancedStatsRepository {
   Future<void> upsertDailyStats(DailyStats stats) async => _daily = stats;
   Future<void> upsertWeeklyStats(WeeklyStats stats) async => _weekly = stats;
   Future<void> upsertMonthlyStats(MonthlyStats stats) async => _monthly = stats;
-  Future<void> upsertLifetimeStats(LifetimeStats stats) async => _lifetime = stats;
+  Future<void> upsertLifetimeStats(LifetimeStats stats) async =>
+      _lifetime = stats;
   Future<DailyStats?> getDailyStats(DateTime day) async => _daily;
   Future<WeeklyStats?> getWeeklyStats(DateTime weekStart) async => _weekly;
   Future<MonthlyStats?> getMonthlyStats(String month) async => _monthly;

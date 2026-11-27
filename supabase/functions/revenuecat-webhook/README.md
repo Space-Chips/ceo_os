@@ -1,25 +1,61 @@
-# RevenueCat Webhook — Observability & Replay
+# RevenueCat Webhook — plans, observabilité, rejeu
 
-## What gets stored
+Déployé sous le slug **`super-processor`** (le dossier s'appelle `revenuecat-webhook`).
+Commande de déploiement, ordre avec la migration SQL et état de la prod :
+[`docs/SERVER_ACCESS_TIERS.md`](../../../docs/SERVER_ACCESS_TIERS.md).
 
-- Every incoming webhook is persisted to `billing_webhook_events` (upsert by `provider,event_id`).
-- The current subscription mirror is persisted to `billing_subscriptions` (upsert by `created_by`).
-- For ops at scale, `billing_subscriptions` also stores:
-  - `last_webhook_event_id`, `last_webhook_event_at`
-  - `last_error`, `last_error_at` (cleared on successful upsert)
+## Fichiers
 
-## When Premium looks "locked" after purchase
+- `index.ts` — entrées/sorties : authentification, journal des événements, garde d'ordre
+  et d'idempotence, écriture de `billing_subscriptions`.
+- `logic.ts` — décisions pures : `deriveTier`, `deriveStatus`, `planSubscriptionUpdate`.
+- `logic_test.ts` — tests (`deno test supabase/functions/revenuecat-webhook/`).
 
-Typical causes:
-- Webhook delivery delay / temporary provider outage
-- Wrong `app_user_id` mapping (should be the Supabase user id)
-- Supabase function env misconfiguration (missing service role / auth header)
+## Ce qui est enregistré
 
-The client app includes a short local grace window using RevenueCat entitlements,
-so UX can unlock immediately even if the webhook mirror lags.
+- Chaque livraison est journalisée dans `billing_webhook_events` (upsert sur `provider,event_id`),
+  y compris celles qui ne modifient pas l'abonnement.
+- L'abonnement courant est dans `billing_subscriptions` (upsert sur `created_by`) :
+  `status`, `tier` (`pro` | `god`), `product_id`, `period_starts_at`, `period_ends_at`,
+  `trial_ends_at`, `canceled_at`, plus `last_webhook_event_id/at` (ordre, idempotence) et
+  `last_error/_at` (effacés à la prochaine écriture réussie).
+- Le plan effectif d'un utilisateur n'est **pas** lu ici : c'est la base qui le calcule
+  (`_wakeapp_tier`, `get_my_access()`), à partir de ces colonnes et des overrides.
 
-## Replay strategy (manual)
+## Plan (`tier`)
 
-1. Locate the relevant RevenueCat event payload in `billing_webhook_events`.
-2. Re-send the same payload to this edge function endpoint with the expected Authorization header.
-3. Because the function uses stable `event_id` and `upsert`, replays are idempotent.
+`premium` ∈ `entitlement_ids` → `god` ; sinon `pro` ∈ `entitlement_ids` → `pro` ; sinon repli sur le
+`product_id` (`com.wakeapp.pro.*` → god, `com.wakeapp.tier.pro.*` → pro). Plan inconnu : `tier` n'est pas
+écrasé et `last_error` le consigne.
+
+## Cycle de vie
+
+| événement | `status` | accès |
+|---|---|---|
+| achat / renouvellement / réactivation | `active` (`trialing` si `period_type = TRIAL`) | oui |
+| `CANCELLATION`, `SUBSCRIPTION_PAUSED` | `canceled`, `period_ends_at = expiration_at_ms` | **oui jusqu'à `period_ends_at`** |
+| `EXPIRATION` | `inactive` | non |
+| `BILLING_ISSUE` | `past_due` | non |
+| `PRODUCT_CHANGE` | inchangé ; le plan **monte** tout de suite (Pro → God), il ne descend jamais ici | inchangé |
+| autre (`TEST`, `TRANSFER`…) | aucune écriture | inchangé |
+
+`PRODUCT_CHANGE` part quand le changement est demandé : le `RENEWAL` suivant porte le nouveau produit
+quand Apple l'applique (immédiat pour une montée, au renouvellement pour une descente).
+
+## Quand le premium semble « verrouillé » après un achat
+
+Causes habituelles :
+- délai ou panne de livraison RevenueCat (jusqu'à 5 essais, 5 → 80 min) ;
+- mauvais `app_user_id` (doit être l'UUID Supabase — sinon 400/404) ;
+- variables d'environnement de la fonction (`REVENUECAT_WEBHOOK_AUTH`, `SERVICE_ROLE_KEY`).
+
+Regarder `billing_subscriptions.last_error` / `last_error_at` pour l'utilisateur concerné.
+Le client garde une courte fenêtre de grâce basée sur les entitlements RevenueCat, donc l'achat se
+débloque tout de suite même si le miroir serveur est en retard.
+
+## Rejeu (manuel)
+
+1. Retrouver le payload de l'événement dans `billing_webhook_events`.
+2. Le renvoyer à l'endpoint avec l'en-tête `Authorization` attendu.
+3. `event_id` est stable et l'écriture est un upsert : un rejeu est idempotent (même `id` → `deduped`,
+   plus ancien que l'état actuel → `stale`).

@@ -2,11 +2,15 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 
 import '../../../components/liquid_button.dart';
+import '../../../core/access/access_config.dart';
+import '../../../core/access/access_repository.dart';
+import '../../../core/access/access_tier.dart';
+import '../../../core/access/entitlement_controller.dart';
 import '../../../core/providers/language_provider.dart';
 import '../../../core/providers/theme_provider.dart';
-import '../../../core/repositories/premium_repository.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../core/theme/theme_access.dart';
 import '../../../core/theme/theme_catalog.dart';
 
 class ThemePickerScreen extends StatefulWidget {
@@ -19,34 +23,29 @@ class ThemePickerScreen extends StatefulWidget {
 }
 
 class _ThemePickerScreenState extends State<ThemePickerScreen> {
-  Set<String> _premiumThemeIds = const {};
-  bool _isUserPremium = false;
+  AccessConfig _config = const AccessConfig();
 
   @override
   void initState() {
     super.initState();
-    _loadPremiumState();
+    _loadConfig();
   }
 
-  Future<void> _loadPremiumState() async {
+  Future<void> _loadConfig() async {
     try {
-      final repo = PremiumRepository();
-      final runtime = await repo.getRuntime();
+      final config = await AccessRepository().fetchConfig();
       if (!mounted) return;
-      setState(() {
-        _premiumThemeIds = runtime.config.premiumThemes;
-        _isUserPremium = runtime.resolved.isPremiumUser;
-      });
+      setState(() => _config = config);
     } catch (_) {}
   }
 
-  bool _isPremium(String presetId) => _premiumThemeIds.contains(presetId);
+  bool _isPro(String presetId) => _config.proThemes.contains(presetId);
 
   void _onSelect(BuildContext context, AppThemePreset preset) {
-    if (_isPremium(preset.id) && !_isUserPremium) {
-      // Premium gating: don't select but could open paywall here.
-      return;
-    }
+    final tier = context.read<EntitlementController>().tier;
+    // A locked theme does nothing here: its Pro badge shows why. The paywall
+    // comes later in the onboarding, not on this tap.
+    if (!isThemeAvailable(preset.id, tier, _config)) return;
     context.read<ThemeProvider>().selectThemeForOnboarding(preset.id);
   }
 
@@ -56,6 +55,10 @@ class _ThemePickerScreenState extends State<ThemePickerScreen> {
     final language = context.watch<LanguageProvider>();
     final isFr = language.languageCode.toLowerCase().startsWith('fr');
     final selectedId = theme.currentPreset.id;
+    final tier = context.select<EntitlementController, AccessTier>(
+      (e) => e.tier,
+    );
+    final proLabel = language.t('theme_pro_badge');
 
     return SafeArea(
       top: false,
@@ -64,29 +67,7 @@ class _ThemePickerScreenState extends State<ThemePickerScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const SizedBox(height: 16),
-            Text(
-              isFr ? 'Choisis ton thème' : 'Choose your theme',
-              style: AppTypography.largeTitle.copyWith(
-                fontSize: 32,
-                fontWeight: FontWeight.w800,
-                color: AppColors.label,
-                height: 1.05,
-                letterSpacing: -0.6,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              isFr
-                  ? 'Tu pourras le changer à tout moment depuis le menu.'
-                  : 'You can change it anytime from the menu.',
-              style: AppTypography.body.copyWith(
-                fontSize: 15,
-                color: AppColors.secondaryLabel.withValues(alpha: 0.78),
-                height: 1.32,
-              ),
-            ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 6),
             Expanded(
               child: ListView.separated(
                 padding: EdgeInsets.zero,
@@ -97,9 +78,9 @@ class _ThemePickerScreenState extends State<ThemePickerScreen> {
                   return _ThemeRow(
                     preset: preset,
                     selected: preset.id == selectedId,
-                    premium: _isPremium(preset.id),
-                    locked: _isPremium(preset.id) && !_isUserPremium,
-                    isFr: isFr,
+                    isPro: _isPro(preset.id),
+                    locked: !isThemeAvailable(preset.id, tier, _config),
+                    proLabel: proLabel,
                     onTap: () => _onSelect(context, preset),
                   );
                 },
@@ -122,17 +103,17 @@ class _ThemePickerScreenState extends State<ThemePickerScreen> {
 class _ThemeRow extends StatelessWidget {
   final AppThemePreset preset;
   final bool selected;
-  final bool premium;
+  final bool isPro;
   final bool locked;
-  final bool isFr;
+  final String proLabel;
   final VoidCallback onTap;
 
   const _ThemeRow({
     required this.preset,
     required this.selected,
-    required this.premium,
+    required this.isPro,
     required this.locked,
-    required this.isFr,
+    required this.proLabel,
     required this.onTap,
   });
 
@@ -176,7 +157,7 @@ class _ThemeRow extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (premium) ...[
+                        if (isPro) ...[
                           const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -193,27 +174,31 @@ class _ThemeRow extends StatelessWidget {
                                 width: 0.5,
                               ),
                             ),
-                            child: Text(
-                              'PREMIUM',
-                              style: AppTypography.overline.copyWith(
-                                fontSize: 9,
-                                color: AppColors.secondaryLabel,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 1.2,
-                              ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (locked) ...[
+                                  Icon(
+                                    CupertinoIcons.lock_fill,
+                                    size: 9,
+                                    color: AppColors.secondaryLabel,
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Text(
+                                  proLabel,
+                                  style: AppTypography.overline.copyWith(
+                                    fontSize: 9,
+                                    color: AppColors.secondaryLabel,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.2,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _localizedSubtitle(preset.id),
-                      style: AppTypography.subhead.copyWith(
-                        fontSize: 13,
-                        color: AppColors.secondaryLabel.withValues(alpha: 0.72),
-                        fontWeight: FontWeight.w500,
-                      ),
                     ),
                   ],
                 ),
@@ -227,23 +212,6 @@ class _ThemeRow extends StatelessWidget {
     );
   }
 
-  String _localizedSubtitle(String id) {
-    if (!isFr) return preset.subtitle;
-    switch (id) {
-      case 'carbon_system':
-        return 'Sombre, sobre, par défaut.';
-      case 'cloud_studio':
-        return 'Clair, doux, propre.';
-      case 'ember_protocol':
-        return 'Sombre orange, énergique.';
-      case 'royal_violet':
-        return 'Violet profond, premium.';
-      case 'modern_desert':
-        return 'Crème chaud, premium.';
-      default:
-        return preset.subtitle;
-    }
-  }
 }
 
 class _ThemeSwatch extends StatelessWidget {
@@ -315,11 +283,7 @@ class _SelectionRadio extends StatelessWidget {
         ),
       ),
       child: selected
-          ? Icon(
-              CupertinoIcons.checkmark_alt,
-              size: 14,
-              color: AppColors.label,
-            )
+          ? Icon(CupertinoIcons.checkmark_alt, size: 14, color: AppColors.label)
           : null,
     );
   }

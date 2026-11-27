@@ -57,8 +57,11 @@ class TaskDetailSheet extends StatelessWidget {
     }
   }
 
-  String _importanceLabel(String? raw) {
-    return TaskImportanceTheme.detailLabel(raw);
+  String _importanceLabel(String? raw, LanguageProvider language) {
+    return TaskImportanceTheme.detailLabel(
+      raw,
+      isFr: language.languageCode == 'fr',
+    );
   }
 
   String? _deadlineUrgency(DateTime? d) {
@@ -67,10 +70,10 @@ class TaskDetailSheet extends StatelessWidget {
     final today = DateTime(now.year, now.month, now.day);
     final day = DateTime(d.year, d.month, d.day);
     final diff = day.difference(today).inDays;
-    if (diff < 0) return 'tasks_overdue';
-    if (diff == 0) return 'tasks_due_today';
-    if (diff == 1) return 'tasks_due_tomorrow';
-    if (diff <= 3) return 'tasks_due_soon';
+    if (diff < 0) return 'l16b_tasks_overdue';
+    if (diff == 0) return 'l16b_tasks_due_today';
+    if (diff == 1) return 'l16b_tasks_due_tomorrow';
+    if (diff <= 3) return 'l16b_tasks_due_soon';
     return null;
   }
 
@@ -137,7 +140,7 @@ class TaskDetailSheet extends StatelessWidget {
                   runSpacing: 8,
                   children: [
                     _chip(
-                      _importanceLabel(task.importanceLevel),
+                      _importanceLabel(task.importanceLevel, language),
                       _priorityColor,
                     ),
                     _chip(
@@ -147,14 +150,14 @@ class TaskDetailSheet extends StatelessWidget {
                     if (task.deadline != null)
                       _chip(
                         '${language.t('tasks_due')} ${_formatDate(task.deadline!, language)}',
-                        urgencyLabel == 'tasks_overdue'
+                        urgencyLabel == 'l16b_tasks_overdue'
                             ? AppColors.error
                             : AppColors.primaryOrange,
                       ),
                     if (urgencyLabel != null)
                       _chip(
                         language.t(urgencyLabel),
-                        urgencyLabel == 'tasks_overdue'
+                        urgencyLabel == 'l16b_tasks_overdue'
                             ? AppColors.error
                             : AppColors.warning,
                       ),

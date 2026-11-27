@@ -1,0 +1,64 @@
+-- NOT YET APPLIED. Run this against production before shipping.
+--
+-- Fixes: a user who reinstalls the app and signs back in is walked through the
+-- first-run guide again, even though their account has already completed it.
+--
+-- Cause, and it spans two migrations a month apart:
+--
+--   20260730_revoke_profiles_email_APPLIED dropped the TABLE-WIDE select grant
+--   on public.profiles (that grant was what leaked every user's email) and
+--   re-granted an explicit column list in its place.
+--
+--   20260826_profiles_first_run_completed_APPLIED then added
+--   `first_run_completed` and reasoned about RLS: "the existing owner
+--   select/update policies already cover this column; no new policy." That is
+--   true — and beside the point. RLS decides which ROWS you may see; column
+--   privileges decide which COLUMNS you may name. Since 20260730 this table has
+--   no table-wide select privilege to fall back on, so a column added later
+--   starts with no read privilege at all.
+--
+-- Consequence: UserRepository._profileColumns names `first_run_completed`, so
+-- PostgreSQL refuses the whole SELECT — not just that column. lookupProfile()
+-- catches the error and reports the profile as unreachable, and
+-- ProfileFirstRunRemote.isCompleted() reads a failed lookup as "not completed".
+-- The guide replays. The same failed read also means `setup_completed` has
+-- never actually been read from the server either, so the cross-device setup
+-- flag added in 20260629 has been silently inert since 30 July.
+--
+-- `authenticated` only, deliberately. The select policy on this table is
+-- USING(true), so any column granted to `anon` is readable for every row by
+-- anyone holding the public anon key — that is precisely how the email leak
+-- worked. Nothing reads this flag before sign-in, so `anon` has no need of it.
+
+grant select (first_run_completed) on public.profiles to authenticated;
+
+-- VERIFYING THIS, and why the obvious query does not.
+--
+-- The dashboard SQL editor runs as `postgres`, a superuser. There, `auth.uid()`
+-- is NULL, so a `where id = auth.uid()` returns zero rows and merely looks like
+-- a failure — and worse, a superuser bypasses column privileges and RLS
+-- entirely, so the query succeeds whether or not this grant was ever applied.
+-- It proves nothing in either direction.
+--
+-- Read the privilege itself instead:
+--
+--   select grantee, privilege_type
+--   from information_schema.column_privileges
+--   where table_schema = 'public'
+--     and table_name = 'profiles'
+--     and column_name = 'first_run_completed';
+--
+-- `authenticated` must appear with SELECT.
+--
+-- Or exercise it as the role the app actually uses:
+--
+--   begin;
+--   set local role authenticated;
+--   select first_run_completed from public.profiles limit 1;
+--   rollback;
+--
+-- Missing grant raises "permission denied for column first_run_completed".
+--
+-- The only end-to-end proof remains the app: uninstall, reinstall, sign in with
+-- an already-configured account, and see no onboarding. A logout/login on the
+-- same device proves nothing — the device-local flag short-circuits the server.

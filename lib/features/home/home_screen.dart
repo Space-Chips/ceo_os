@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:async';
 import 'dart:ui';
 
@@ -5,39 +6,44 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../components/components.dart';
+import '../../core/access/access_tier.dart';
+import '../../core/app_events.dart';
 import '../../core/config/apple_review_compliance.dart';
 import '../../core/models/habit_models.dart';
 import '../../core/models/insights_models.dart';
-import '../../core/models/premium_models.dart';
-import '../../core/providers/ceo_mode_provider.dart';
+import '../../core/models/settings_models.dart';
 import '../../core/providers/habit_provider.dart';
 import '../../core/providers/task_provider.dart';
 import '../../core/repositories/feature_repository.dart';
 import '../../core/repositories/insights_repository.dart';
-import '../../core/repositories/premium_repository.dart';
 import '../../core/repositories/user_repository.dart';
 import '../../core/services/stats_engine.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/app_logger.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/rank_art.dart';
 import '../screen_time_setup/screen_time_setup_controller.dart';
 import '../control_center_setup/control_center_setup_models.dart';
 import '../control_center_setup/control_center_setup_store.dart';
+import '../ceo_mode/widgets/blackout_hero_card.dart';
+import 'home_landing_duties.dart';
+import 'home_menu_configuration.dart';
+import 'widgets/home_top_bar_parts.dart';
+import 'widgets/side_menu.dart';
+import '../first_run/first_run_models.dart';
+import '../first_run/widgets/first_run_beacon.dart';
 import '../calendar/add_event_sheet.dart';
 import '../habits/add_habit_sheet.dart';
 import '../tasks/add_task_sheet.dart';
 import '../../components/ambient_backdrop.dart';
 import '../../components/glass_card.dart';
 import '../../components/offline_banner.dart';
+import '../../components/skeleton.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/theme_provider.dart';
-import '../../core/services/premium_onboarding_prompt_service.dart';
-import '../focus/focus_quick_start_sheet.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -46,177 +52,20 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _ShortcutCard extends StatelessWidget {
-  final _ShortcutCardData data;
-  final bool compact;
-
-  const _ShortcutCard({required this.data, required this.compact});
-
-  Color _shortcutGlow(String shortcutId) {
-    switch (shortcutId) {
-      case 'rank':
-        return AppColors.warning.withValues(alpha: 0.2);
-      case 'leaderboard':
-        return AppColors.chartC.withValues(alpha: 0.2);
-      case 'focus':
-        return AppColors.focusPrimary.withValues(alpha: 0.2);
-      case 'family_time':
-        return AppColors.chartB.withValues(alpha: 0.2);
-      case 'block_apps':
-        return AppColors.chartD.withValues(alpha: 0.2);
-      case 'streak':
-        return AppColors.warning.withValues(alpha: 0.2);
-      case 'notes':
-        return AppColors.accent.withValues(alpha: 0.2);
-      default:
-        return AppColors.edgeGlowSoft;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final glowColor = _shortcutGlow(data.shortcutId);
-    return _InteractiveLift(
-      onTap: data.onTap,
-      borderRadius: 24,
-      hoverScale: 1.017,
-      pressedScale: 1.028,
-      glowColor: glowColor,
-      child: GlassCard(
-        padding: EdgeInsets.all(compact ? 12 : 14),
-        borderRadius: 24,
-        level: GlassCardLevel.standard,
-        showEdgeGlow: false,
-        gradientColors: [AppColors.cardBackgroundStrong, AppColors.cardBase],
-        border: Border.all(color: AppColors.borderStrong, width: 1),
-        child: SizedBox(
-          height: compact ? null : 126,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: compact ? 56 : 62,
-                height: compact ? 56 : 62,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      AppColors.cardBackgroundStrong,
-                      AppColors.cardBackgroundAlt,
-                    ],
-                  ),
-                  border: Border.all(color: AppColors.border, width: 0.9),
-                ),
-                child: Icon(
-                  data.icon,
-                  color: data.active
-                      ? AppColors.accentIcon
-                      : AppColors.secondaryLabel,
-                  size: compact ? 24 : 27,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                data.title,
-                maxLines: compact ? 2 : 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.title3.copyWith(
-                  fontSize: compact ? 18 : 17,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.label,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _NoModulesMessageCard extends StatelessWidget {
-  final String message;
-  final VoidCallback onDismiss;
-
-  const _NoModulesMessageCard({required this.message, required this.onDismiss});
-
-  @override
-  Widget build(BuildContext context) {
-    return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      borderRadius: 18,
-      border: Border.all(
-        color: AppColors.glassBorder.withValues(alpha: 0.64),
-        width: 0.65,
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              message,
-              style: AppTypography.footnote.copyWith(
-                fontSize: 12,
-                color: AppColors.secondaryLabel,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          _MenuPressable(
-            onTap: onDismiss,
-            pressedScale: 0.94,
-            child: Container(
-              width: 26,
-              height: 26,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                color: AppColors.surfaceMuted.withValues(alpha: 0.72),
-                border: Border.all(color: AppColors.border, width: 0.8),
-              ),
-              alignment: Alignment.center,
-              child: Icon(
-                CupertinoIcons.xmark,
-                size: 12,
-                color: AppColors.secondaryLabel,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _HomeScreenState extends State<HomeScreen> {
   final InsightsRepository _insightsRepository = InsightsRepository();
   final UserRepository _userRepository = UserRepository();
   final FeatureRepository _featureRepository = FeatureRepository();
-  final PremiumRepository _premiumRepository = PremiumRepository();
   final StatsEngine _statsEngine = StatsEngine();
 
-  static const Set<String> _defaultActiveApps = {
-    'Pareto',
-    'Habits',
-    'Calendar',
-    'ScreenTimeManager',
-  };
-  static const Set<String> _validPrimaryApps = {
-    'Pareto',
-    'Habits',
-    'Calendar',
-    'ScreenTimeManager',
-  };
   static const Set<String> _defaultEnabledShortcuts = {
     'rank',
-    'focus',
     'notes',
     'streak',
   };
   static const List<String> _shortcutOrder = [
     'rank',
     'leaderboard',
-    'focus',
     'family_time',
     'block_apps',
     'streak',
@@ -228,31 +77,55 @@ class _HomeScreenState extends State<HomeScreen> {
   HabitProvider? _habitProvider;
   TaskProvider? _taskProvider;
   Timer? _refreshDebounce;
+  Timer? _menuDebounce;
+
+  /// Numbers each read of the menu. A read answers only if no later one has
+  /// started since: a slow read begun before the God setup finished must not
+  /// land after the read of what it saved and put the empty menu back.
+  int _menuReads = 0;
   String? _settingsId;
-  Set<String> _activeApps = {..._defaultActiveApps};
+
+  // Starts unresolved on purpose: an optimistic seed of the starter menu is
+  // how the home screen used to show four apps to someone who picked one, and
+  // then take three of them away a moment later. Showing nothing and filling
+  // it in is the compromise that goes the right way.
+  HomeMenuConfiguration _menu = HomeMenuConfiguration.unknown;
   Set<String> _enabledShortcuts = {..._defaultEnabledShortcuts};
   ControlCenterConfiguration _controlCenterConfiguration =
       ControlCenterConfiguration.empty();
   Set<DashboardWidget> _enabledDashboardWidgets =
       ControlCenterCatalog.defaultWidgets;
   Future<bool>? _pendingYesterdayValidationFuture;
-  bool _hideNoModulesMessage = false;
   bool _isBootstrapping = false;
-  bool _didRouteToControlCenterSetup = false;
-  bool _didPromptPendingDeletion = false;
-  int _winStreak = 0;
-  bool _isPremiumUser = false;
+
+  /// Null until the first read: the pill shows a bone, not a zero.
+  int? _winStreak;
+
+  /// False until tasks, events and habits have been read once: until then
+  /// the counts of the main card are bones.
+  bool _baseDataRead = false;
+
+  /// False until the menu configuration has been read once, whatever came of
+  /// it: until then the apps grid is bones. A menu that stays unresolved after
+  /// the read (no slots on this device, no mirror) shows nothing, as before.
+  bool _menuRead = false;
   String? _lastDataSignature;
 
-  bool get _showAdvancedStats => AppleReviewCompliance.allowAdvancedStats;
+  Set<String> get _activeApps => _menu.activeApps;
+
   bool get _showSocialScreenTimeSurfaces =>
       AppleReviewCompliance.allowSocialScreenTimeSurfaces;
+
+  /// The snapshot the device holds, shown while the fresh one is read.
+  DashboardSnapshot? _heldSnapshot;
 
   @override
   void initState() {
     super.initState();
+    _takeDeviceCopy();
     _snapshotFuture = _insightsRepository.getDashboardSnapshot();
     unawaited(_statsEngine.recordDashboardOpened());
+    centreConfigurationChanged.addListener(_handleCentreChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _bootstrap();
     });
@@ -277,30 +150,85 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Puts what the device holds on the Control Center's first frame (L39): the
+  /// centre chosen on this device, the last snapshot, the streak, and the
+  /// tasks, events and habits the providers carry. The reads started by
+  /// [_bootstrap] only bring them up to date.
+  void _takeDeviceCopy() {
+    _heldSnapshot = _insightsRepository.peekDashboardSnapshot();
+    final streak = _userRepository.peekWinStreak();
+    if (streak != null) _winStreak = streak.streak?.currentStreak ?? 0;
+    final tasks = context.read<TaskProvider>();
+    _baseDataRead =
+        tasks.hasLoaded &&
+        tasks.hasLoadedEvents &&
+        context.read<HabitProvider>().hasLoaded;
+    final config = ControlCenterSetupStore.peek()?.loadNow();
+    if (config == null) return;
+    final menu = _resolveMenu(config, _featureRepository.peekAppSettings());
+    if (!menu.isResolved) return;
+    _applyMenu(config, menu);
+  }
+
+  HomeMenuConfiguration _resolveMenu(
+    ControlCenterConfiguration config,
+    AppSettings? settings,
+  ) => HomeMenuResolver.resolve(
+    setup: config,
+    mirroredActiveApps: settings?.activeApps,
+    serverSetupCompleted: context.read<AuthProvider>().hasCompletedSetup,
+  );
+
+  void _applyMenu(
+    ControlCenterConfiguration config,
+    HomeMenuConfiguration menu,
+  ) {
+    _controlCenterConfiguration = config;
+    _enabledDashboardWidgets = config.toState().enabledDashboardWidgets;
+    _menu = menu;
+    _enabledShortcuts = _normalizeEnabledShortcuts(
+      _shortcutsFor(menu),
+      menu.activeApps,
+    );
+    _menuRead = true;
+  }
+
+  /// Re-reads the menu whenever the centre's configuration is written.
+  ///
+  /// The menu is a view of the setup slots, and what writes them runs over this
+  /// screen (the God setup, opened by the first-run guide) or beside it (the
+  /// Screen time repair). Waiting to be returned to does not work: closing a
+  /// pushed route notifies no route listener, so after the God setup the home
+  /// kept the empty menu it had read before it. A walk saves on every pick, so
+  /// the reads are gathered into one.
+  void _handleCentreChanged() {
+    _menuDebounce?.cancel();
+    _menuDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) unawaited(_applyMenuConfiguration());
+    });
+  }
+
   @override
   void dispose() {
     _refreshDebounce?.cancel();
+    _menuDebounce?.cancel();
+    centreConfigurationChanged.removeListener(_handleCentreChanged);
     _habitProvider?.removeListener(_handleSourceDataChanged);
     _taskProvider?.removeListener(_handleSourceDataChanged);
     super.dispose();
   }
 
   Future<void> _loadWinStreak() async {
-    final streak = await _userRepository.getWinStreak();
-    if (!mounted) return;
-    setState(() {
-      _winStreak = streak?.currentStreak ?? 0;
-    });
-  }
-
-  Future<void> _loadPremiumStatus() async {
     try {
-      final runtime = await _premiumRepository.getRuntime();
+      final streak = await _userRepository.getWinStreak();
       if (!mounted) return;
       setState(() {
-        _isPremiumUser = runtime.resolved.isPremiumUser;
+        _winStreak = streak?.currentStreak ?? 0;
       });
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('🏠 win streak read failed: $error');
+      if (mounted && _winStreak == null) setState(() => _winStreak = 0);
+    }
   }
 
   void _handleSourceDataChanged() {
@@ -311,104 +239,111 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  String _prefsKey(String suffix) {
-    final userId = Supabase.instance.client.auth.currentUser?.id ?? 'guest';
-    return 'home::$userId::$suffix';
-  }
+  /// Reads the whole menu configuration and applies it in one pass.
+  ///
+  /// It used to take three: an optimistic starter menu, a Supabase read that
+  /// narrowed it, and a reconcile that re-derived the truth from the setup
+  /// slots and overwrote both. Every one of them could be the last to run, so
+  /// what the user saw depended on which read won the race. Now the setup
+  /// configuration is loaded first, [HomeMenuResolver] names the one source
+  /// entitled to answer, and the mirrors are repaired behind the result.
+  Future<void> _applyMenuConfiguration() async {
+    final read = ++_menuReads;
+    try {
+      final store = await ControlCenterSetupStore.create();
+      final config = await store.load();
+      if (!mounted || read != _menuReads) return;
 
-  List<String> _normalizeControlCenterSlots(List<String> raw) {
-    final trimmed = raw.take(4).map((id) => id.trim()).toList(growable: true);
-    while (trimmed.length < 4) {
-      trimmed.add('');
+      final settings = await _featureRepository.getAppSettings();
+      if (!mounted || read != _menuReads) return;
+
+      final menu = _resolveMenu(config, settings);
+
+      debugPrint(
+        '🔧CFG menu source=${menu.source.name} apps=${menu.activeApps} '
+        'setupSlots=${config.slotItems} '
+        'mirror=${settings?.activeApps}',
+      );
+
+      setState(() {
+        _settingsId = settings?.id;
+        _applyMenu(config, menu);
+      });
+
+      if (!menu.isResolved) return;
+      // Only a choice the user actually made is worth writing back over the
+      // mirror. Echoing the mirror at itself, or a starter menu nobody picked,
+      // would turn a guess into a stored fact.
+      if (menu.isAuthoritative) {
+        unawaited(_syncMirroredActiveApps(menu.activeApps));
+      }
+    } catch (error) {
+      AppLogger.error('Could not read the home menu.', error);
+      // A failed read still ends the wait: the grid leaves its bones for
+      // whatever the menu holds, as an unresolved menu always has.
+      if (mounted && read == _menuReads && !_menuRead) {
+        setState(() => _menuRead = true);
+      }
     }
-    return trimmed;
   }
 
-  Future<void> _loadHomePreferences() async {
-    final prefs = await SharedPreferences.getInstance();
-    final storedShortcuts = prefs
-        .getStringList(_prefsKey('enabled_shortcuts_v2'))
-        ?.toSet();
-    // Defaults policy:
-    //   - Stored & non-empty → respect user choice.
-    //   - Stored & empty → respect "no shortcut" choice (user opted out).
-    //   - Not stored at all AND setup never completed → fresh install,
-    //     seed with _defaultEnabledShortcuts as a starting point.
-    //   - Not stored at all BUT setup completed → user finished onboarding
-    //     without picking shortcuts → stay empty (no auto-fill).
-    final Set<String> shortcuts;
-    if (storedShortcuts != null) {
-      shortcuts = storedShortcuts;
-    } else if (_controlCenterConfiguration.setupCompleted) {
-      shortcuts = const <String>{};
+  /// Where the shortcut selection comes from, given who answered for the apps.
+  ///
+  /// Setup keeps shortcuts in the same slots as the modules, so when it
+  /// answers it answers for both. Any other source has no record of them: the
+  /// starter menu gets the default set, every other source none.
+  Set<String> _shortcutsFor(HomeMenuConfiguration menu) {
+    if (menu.isAuthoritative) return menu.shortcuts;
+    if (menu.source == HomeMenuSource.starter) return _defaultEnabledShortcuts;
+    return const <String>{};
+  }
+
+  /// Repairs the Supabase mirror when it has drifted from the setup choice.
+  /// Best effort by design: the menu is already right without it, and this
+  /// only saves the next device from reading a stale list — which is exactly
+  /// why a failure here has to be audible. A mirror that never lands leaves
+  /// the next install with nothing to fall back on, and nobody the wiser.
+  Future<void> _syncMirroredActiveApps(Set<String> activeApps) async {
+    try {
+      await FeatureRepository().saveActiveApps(activeApps.toList());
+    } catch (error) {
+      AppLogger.error('Could not repair the app_settings mirror.', error);
+    }
+  }
+
+  // Rewrites the setup slot config (control_center.slot_items.v1) — the source
+  // [HomeMenuResolver] treats as authoritative — from the current runtime menu
+  // selection. Without this, modules/shortcuts added or removed from the home
+  // menu are reverted to the original onboarding choice on the next load
+  // (return-to-home or relaunch).
+  Future<void> _persistSelectionToSetupConfig() async {
+    final slotItems = <String>[
+      for (final app in _activeApps)
+        ?ControlCenterCatalog.homeAppToModuleId[app],
+      for (final shortcut in _enabledShortcuts)
+        ?ControlCenterCatalog.homeShortcutToShortcutId[shortcut],
+    ];
+    final updated = ControlCenterConfiguration(
+      slotItems: slotItems,
+      enabledWidgets: _controlCenterConfiguration.enabledWidgets,
+      setupCompleted: true,
+    );
+    if (mounted) {
+      setState(() => _controlCenterConfiguration = updated);
     } else {
-      shortcuts = _defaultEnabledShortcuts;
+      _controlCenterConfiguration = updated;
     }
-    var hideNoModules =
-        prefs.getBool(_prefsKey('hide_no_modules_message_v1')) ?? false;
-    final normalizedShortcuts = _normalizeEnabledShortcuts(
-      shortcuts,
-      _activeApps,
-    );
-
-    if ((_activeApps.length + normalizedShortcuts.length) > 0 &&
-        hideNoModules) {
-      hideNoModules = false;
-      await prefs.setBool(_prefsKey('hide_no_modules_message_v1'), false);
-    }
-    await prefs.setStringList(
-      _prefsKey('enabled_shortcuts_v2'),
-      normalizedShortcuts.toList(growable: false),
-    );
-
-    if (!mounted) return;
-    setState(() {
-      _enabledShortcuts = normalizedShortcuts;
-      _hideNoModulesMessage = hideNoModules;
-    });
+    try {
+      final store = await ControlCenterSetupStore.create();
+      await store.save(updated);
+    } catch (_) {}
   }
 
-  Future<void> _loadControlCenterConfiguration() async {
-    final store = await ControlCenterSetupStore.create();
-    final config = await store.load();
-    final parsed = config.toState();
-    if (!mounted) return;
-    setState(() {
-      _controlCenterConfiguration = config;
-      _enabledDashboardWidgets = parsed.enabledDashboardWidgets;
-    });
-  }
-
-  Future<bool> _ensurePremiumAccessForRoute(String route) async {
-    final premiumCheck = switch (route) {
-      '/stats' => await _premiumRepository.canAccessReports(),
-      '/leaderboard' => await _premiumRepository.canAccessLeaderboard(),
-      '/widget-configuration' =>
-        await _premiumRepository.canConfigureHomeWidgets(),
-      _ => const PremiumCheckResult.allowed(),
-    };
-    final hasPremiumAccess = premiumCheck.allowed;
-    if (!hasPremiumAccess) {
-      if (!mounted) return false;
-      await showPremiumGateDialog(context, premiumCheck);
-      return false;
-    }
-    return true;
-  }
-
+  /// Always the manager. Screen Time access is not asked for here: it is asked
+  /// the first time the user blocks, from the same block card as on the base
+  /// home.
   void _openScreenTimeEntry() {
-    final controller = context.read<ScreenTimeSetupController>();
-    unawaited(
-      controller.initialize().then((_) async {
-        await controller.refreshAndSync();
-        if (!mounted) return;
-        if (controller.isSetupRequired || !controller.isSetupComplete) {
-          context.push('/screen-time-setup');
-        } else {
-          context.push('/screen-time-manager');
-        }
-      }),
-    );
+    context.push('/screen-time-manager');
   }
 
   Set<String> _normalizeEnabledShortcuts(
@@ -423,8 +358,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   !_socialShortcutIds.contains(shortcutId)),
         )
         .toList();
-    final remainingSlots = (_maxVisibleHomeItems - activeApps.length)
-        .clamp(0, ordered.length);
+    final remainingSlots = (_maxVisibleHomeItems - activeApps.length).clamp(
+      0,
+      ordered.length,
+    );
     return ordered.take(remainingSlots).toSet();
   }
 
@@ -432,6 +369,25 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted || _isBootstrapping) return;
     _isBootstrapping = true;
     try {
+      // The redirect-based auth flow can build a fresh Home before Supabase has
+      // finished restoring the session. Every per-user read below (app_settings
+      // and the user-scoped setup slot config) keys off the current user, so
+      // loading while it is momentarily null silently yields "no data" — and
+      // the menu falls back to the 4-app default. Wait briefly for a stable
+      // authenticated user before touching any of them.
+      await awaitSignedInUser(isMounted: () => mounted);
+      if (!mounted) return;
+
+      // The menu first, and on its own. It reads the setup slots, the Supabase
+      // mirror and the auth flag — none of which the calls below produce. It
+      // used to sit behind them, which put it one throw away from never
+      // running at all: start-up happens once, from initState, so a menu left
+      // unresolved here stayed unresolved for the life of the screen while the
+      // checklist — which reads the same slots on its own — showed the right
+      // modules beside it.
+      await _applyMenuConfiguration();
+      if (!mounted) return;
+
       try {
         await _loadBaseData();
       } catch (_) {}
@@ -439,195 +395,43 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
 
       unawaited(context.read<ScreenTimeSetupController>().initialize());
-      await _hydrateUser();
+
+      await _loadWinStreak();
       if (!mounted) return;
 
-      await Future.wait<void>([
-        _loadActiveApps(),
-        _loadWinStreak(),
-        _loadPremiumStatus(),
-      ]);
-      if (!mounted) return;
-
-      await _loadControlCenterConfiguration();
-      if (!mounted) return;
-
-      await _loadHomePreferences();
-      if (!mounted) return;
-
-      if (!_controlCenterConfiguration.setupCompleted &&
-          !_didRouteToControlCenterSetup) {
-        _didRouteToControlCenterSetup = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          context.push('/control-center-setup');
-        });
-      }
+      // The menu no longer sends anyone into onboarding.
+      //
+      // This was the safety gate of the old order, where the account came
+      // first and setup came after: an account with no configuration meant
+      // someone who had not been through it yet. That is no longer what it
+      // means. Onboarding now happens *before* the account, so reaching the
+      // menu at all proves it is done — and a missing local configuration
+      // just means a device that has not seen this account before. Pushing
+      // setup there walked returning users through a flow they finished long
+      // ago, which is exactly what signing in exists to skip.
+      //
+      // They get the default menu, and can rebuild it from their profile.
 
       setState(() {
         _pendingYesterdayValidationFuture = _hasPendingYesterdayHabits();
       });
-
-      // Show the onboarding premium prompt once per account, after bootstrap.
-      // Skip fresh signups that will route to control-center setup (handled above).
-      final auth = context.read<AuthProvider>();
-      final createdAtRaw = auth.user?.createdAt;
-      final createdAt = createdAtRaw == null
-          ? null
-          : DateTime.tryParse(createdAtRaw);
-      final isRecentAccount =
-          createdAt != null &&
-          DateTime.now().difference(createdAt).inMinutes < 10;
-      if (!isRecentAccount) {
-        unawaited(PremiumOnboardingPromptService.maybeShow(context));
-      }
-
-      // If the signed-in user previously requested a soft account deletion that
-      // has not yet been purged, offer to cancel it (recovery within the
-      // 3-day grace period). Non-blocking and shown at most once per session.
-      _maybePromptPendingDeletion();
     } finally {
       _isBootstrapping = false;
     }
   }
 
-  /// Surfaces the "cancel scheduled deletion" dialog when the profile carries a
-  /// future `deletion_scheduled_at`. Detection lives on [AuthProvider]
-  /// (`hasPendingDeletion` / `pendingDeletionDate`), populated on login.
-  void _maybePromptPendingDeletion() {
-    if (_didPromptPendingDeletion) return;
-    final auth = context.read<AuthProvider>();
-    if (!auth.hasPendingDeletion) return;
-    _didPromptPendingDeletion = true;
-
-    final date = auth.pendingDeletionDate?.toLocal();
-    final language = context.read<LanguageProvider>();
-    final dateLabel = date == null
-        ? ''
-        : '${date.year.toString().padLeft(4, '0')}-'
-              '${date.month.toString().padLeft(2, '0')}-'
-              '${date.day.toString().padLeft(2, '0')}';
-
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      final cancelDeletion = await showCupertinoDialog<bool>(
-        context: context,
-        builder: (dialogContext) => CupertinoAlertDialog(
-          title: Text(
-            language.t('pending_deletion_title'),
-            style: AppTypography.mono,
-          ),
-          content: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              language
-                  .t('pending_deletion_message')
-                  .replaceFirst('{date}', dateLabel),
-              style: AppTypography.mono.copyWith(
-                fontSize: 12,
-                color: AppColors.secondaryLabel,
-              ),
-            ),
-          ),
-          actions: [
-            CupertinoDialogAction(
-              isDestructiveAction: true,
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: Text(
-                language.t('pending_deletion_keep_deleting'),
-                style: AppTypography.mono.copyWith(color: AppColors.error),
-              ),
-            ),
-            CupertinoDialogAction(
-              isDefaultAction: true,
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(
-                language.t('pending_deletion_cancel_action'),
-                style: AppTypography.mono.copyWith(
-                  color: AppColors.primaryOrange,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-
-      if (cancelDeletion != true || !mounted) return;
-
-      try {
-        await context.read<AuthProvider>().cancelScheduledDeletion();
-      } catch (_) {
-        return;
-      }
-      if (!mounted) return;
-      await showCupertinoDialog<void>(
-        context: context,
-        builder: (dialogContext) => CupertinoAlertDialog(
-          title: Text(
-            language.t('deletion_cancelled'),
-            style: AppTypography.mono,
-          ),
-          content: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              language.t('deletion_cancelled_message'),
-              style: AppTypography.mono.copyWith(
-                fontSize: 12,
-                color: AppColors.secondaryLabel,
-              ),
-            ),
-          ),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(
-                language.t('ok'),
-                style: AppTypography.mono.copyWith(
-                  color: AppColors.primaryOrange,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    });
-  }
-
   Future<void> _loadBaseData() async {
     final taskProvider = context.read<TaskProvider>();
     final habitProvider = context.read<HabitProvider>();
-    await Future.wait<void>([
-      taskProvider.loadTasks(),
-      taskProvider.loadEvents(),
-      habitProvider.loadData(),
-    ]);
-  }
-
-  Future<void> _hydrateUser() async {
-    final existing = await _userRepository.getProfile();
-    if (existing == null) {
-      await _userRepository.upsertProfile();
+    try {
+      await Future.wait<void>([
+        taskProvider.loadTasks(),
+        taskProvider.loadEvents(),
+        habitProvider.loadData(),
+      ]);
+    } finally {
+      if (mounted && !_baseDataRead) setState(() => _baseDataRead = true);
     }
-  }
-
-  Future<void> _loadActiveApps() async {
-    final settings = await _featureRepository.getAppSettings();
-    if (!mounted) return;
-
-    final configured = settings?.activeApps;
-    final normalized = configured?.where(_validPrimaryApps.contains).toSet();
-    setState(() {
-      _settingsId = settings?.id;
-      if (configured != null) {
-        if (normalized != null && normalized.isNotEmpty) {
-          _activeApps = normalized;
-        } else if (configured.isNotEmpty) {
-          _activeApps = {..._defaultActiveApps};
-        } else {
-          _activeApps = <String>{};
-        }
-      }
-    });
   }
 
   void _reloadSnapshot() {
@@ -671,15 +475,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return specificDays.contains(_habitWeekday(day));
   }
 
-  Future<void> _openControlCenterCustomizer() async {
-    await context.push('/control-center-setup?edit=true');
-    if (!mounted) return;
-    await _loadControlCenterConfiguration();
-  }
-
   Future<void> _pushAndRefresh(String route) async {
-    final hasPremiumAccess = await _ensurePremiumAccessForRoute(route);
-    if (!hasPremiumAccess) return;
     await context.push(route);
     if (!mounted) return;
     _reloadSnapshot();
@@ -688,10 +484,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<bool> _togglePrimaryModule(String moduleId, bool enabled) async {
     if (enabled &&
         !_activeApps.contains(moduleId) &&
-        _activeApps.length + _enabledShortcuts.length >= _maxVisibleHomeItems) {
+        _activeApps.length >= _maxVisibleHomeItems) {
       return false;
     }
-    final previous = Set<String>.from(_activeApps);
+    final previous = _menu;
     final previousShortcuts = Set<String>.from(_enabledShortcuts);
     final next = Set<String>.from(_activeApps);
 
@@ -706,15 +502,12 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     setState(() {
-      _activeApps = next;
+      _menu = HomeMenuConfiguration.chosen(
+        activeApps: next,
+        shortcuts: normalizedShortcuts,
+      );
       _enabledShortcuts = normalizedShortcuts;
     });
-    await _handleNoModulesStateTransition(
-      previousApps: previous,
-      previousShortcuts: previousShortcuts,
-      nextApps: next,
-      nextShortcuts: normalizedShortcuts,
-    );
 
     try {
       final id = await _featureRepository.saveActiveAppsFast(
@@ -722,104 +515,17 @@ class _HomeScreenState extends State<HomeScreen> {
         settingsId: _settingsId,
       );
       _settingsId = id;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(
-        _prefsKey('enabled_shortcuts_v2'),
-        normalizedShortcuts.toList(growable: false),
-      );
+      await _persistSelectionToSetupConfig();
       return true;
     } catch (_) {
       if (mounted) {
         setState(() {
-          _activeApps = previous;
+          _menu = previous;
           _enabledShortcuts = previousShortcuts;
         });
       }
       return false;
     }
-  }
-
-  Future<void> _handleNoModulesStateTransition({
-    required Set<String> previousApps,
-    required Set<String> previousShortcuts,
-    required Set<String> nextApps,
-    required Set<String> nextShortcuts,
-  }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final hadVisibleItems = previousApps.length + previousShortcuts.length > 0;
-    final hasVisibleItems = nextApps.length + nextShortcuts.length > 0;
-
-    if (hasVisibleItems) {
-      if (_hideNoModulesMessage) {
-        if (mounted) {
-          setState(() => _hideNoModulesMessage = false);
-        }
-        await prefs.setBool(_prefsKey('hide_no_modules_message_v1'), false);
-      }
-      return;
-    }
-
-    if (hadVisibleItems && !hasVisibleItems) {
-      if (mounted) {
-        setState(() => _hideNoModulesMessage = false);
-      }
-      await prefs.setBool(_prefsKey('hide_no_modules_message_v1'), false);
-    }
-  }
-
-  Future<bool> _toggleShortcut(String shortcutId, bool enabled) async {
-    if (enabled &&
-        !_enabledShortcuts.contains(shortcutId) &&
-        _activeApps.length + _enabledShortcuts.length >= _maxVisibleHomeItems) {
-      return false;
-    }
-    if (enabled && shortcutId == 'leaderboard') {
-      final hasPremiumAccess = await _ensurePremiumAccessForRoute(
-        '/leaderboard',
-      );
-      if (!hasPremiumAccess) return false;
-    }
-    if (enabled && shortcutId == 'family_time') {
-      final hasPremiumAccess = await _ensurePremiumAccessForRoute(
-        '/screen-time-manager',
-      );
-      if (!hasPremiumAccess) return false;
-    }
-    final previous = Set<String>.from(_enabledShortcuts);
-    final next = Set<String>.from(_enabledShortcuts);
-    if (enabled) {
-      next.add(shortcutId);
-    } else {
-      next.remove(shortcutId);
-    }
-    final normalized = _normalizeEnabledShortcuts(next, _activeApps);
-
-    setState(() => _enabledShortcuts = normalized);
-    await _handleNoModulesStateTransition(
-      previousApps: _activeApps,
-      previousShortcuts: previous,
-      nextApps: _activeApps,
-      nextShortcuts: normalized,
-    );
-
-    final prefs = await SharedPreferences.getInstance();
-    try {
-      await prefs.setStringList(
-        _prefsKey('enabled_shortcuts_v2'),
-        normalized.toList(growable: false),
-      );
-      return true;
-    } catch (_) {
-      if (!mounted) return false;
-      setState(() => _enabledShortcuts = previous);
-      return false;
-    }
-  }
-
-  Future<void> _dismissNoModulesMessage() async {
-    setState(() => _hideNoModulesMessage = true);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefsKey('hide_no_modules_message_v1'), true);
   }
 
   void _openQuickAddTask() {
@@ -843,67 +549,44 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openFocusQuickStart() {
-    showCupertinoModalPopup<void>(
-      context: context,
-      builder: (_) => const FocusQuickStartSheet(),
-    );
-  }
+  /// The System Modules the Control Center's menu switches on and off.
+  static const List<SideMenuModule> _systemModules = [
+    SideMenuModule(
+      moduleId: 'Pareto',
+      titleKey: 'tasks',
+      icon: CupertinoIcons.check_mark_circled,
+    ),
+    SideMenuModule(
+      moduleId: 'Habits',
+      titleKey: 'habits',
+      icon: CupertinoIcons.checkmark_circle,
+    ),
+    SideMenuModule(
+      moduleId: 'Calendar',
+      titleKey: 'calendar',
+      icon: CupertinoIcons.calendar,
+    ),
+    SideMenuModule(
+      moduleId: 'ScreenTimeManager',
+      titleKey: 'screen_time',
+      icon: CupertinoIcons.shield,
+    ),
+  ];
 
+  /// The Control Center's menu: the God entries, and the System Modules.
   void _openSecondaryMenu() {
-    final hostContext = context;
-    showGeneralDialog<void>(
-      context: hostContext,
-      barrierDismissible: true,
-      barrierColor: AppColors.background.withValues(alpha: 0.72),
-      barrierLabel: context.read<LanguageProvider>().t('secondary_menu'),
-      transitionDuration: const Duration(milliseconds: 220),
-      pageBuilder: (sheetContext, _, __) {
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: _SecondaryMenuSheet(
-            initialActiveApps: _activeApps,
-            initialEnabledShortcuts: _enabledShortcuts,
-            onToggleModule: _togglePrimaryModule,
-            onToggleShortcut: _toggleShortcut,
-            onCustomizeControlCenter: () {
-              Navigator.of(sheetContext).pop();
-              unawaited(_openControlCenterCustomizer());
-            },
-            onOpenWidgetConfiguration: () {
-              Navigator.of(sheetContext).pop();
-              unawaited(_pushAndRefresh('/widget-configuration'));
-            },
-            onOpenProfileAndSettings: () {
-              Navigator.of(sheetContext).pop();
-              unawaited(_pushAndRefresh('/profile'));
-            },
-            onOpenAdvancedStats: () {
-              Navigator.of(sheetContext).pop();
-              unawaited(_pushAndRefresh('/stats'));
-            },
-            onOpenUpgrade: () {
-              Navigator.of(sheetContext).pop();
-              unawaited(_pushAndRefresh('/upgrade'));
-            },
-            showAdvancedStats: _showAdvancedStats,
-          ),
-        );
-      },
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
-        );
-        return SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(-1, 0),
-            end: Offset.zero,
-          ).animate(curved),
-          child: FadeTransition(opacity: curved, child: child),
-        );
-      },
+    unawaited(
+      showSideMenu(
+        context,
+        entries: sideMenuEntriesFor(AccessTier.god),
+        onOpen: (route) => unawaited(_pushAndRefresh(route)),
+        modules: SideMenuModules(
+          options: _systemModules,
+          maxActive: _maxVisibleHomeItems,
+          initialActiveApps: _activeApps,
+          onToggle: _togglePrimaryModule,
+        ),
+      ),
     );
   }
 
@@ -961,7 +644,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       _PrimaryAppCardData(
         moduleId: 'ScreenTimeManager',
-        title: language.t('screen_time_manager'),
+        title: language.t('screen_time'),
         icon: CupertinoIcons.shield,
         active: _activeApps.contains('ScreenTimeManager'),
         onTap: _openScreenTimeEntry,
@@ -970,57 +653,8 @@ class _HomeScreenState extends State<HomeScreen> {
     return cards.where((card) => card.active).toList(growable: false);
   }
 
-  List<_ShortcutCardData> _shortcutCards(LanguageProvider language) {
-    _ShortcutCardData? build(String id) {
-      switch (id) {
-        case 'rank':
-          return _ShortcutCardData(
-            shortcutId: 'rank',
-            title: language.t('rank'),
-            icon: CupertinoIcons.star_fill,
-            onTap: () => unawaited(_pushAndRefresh('/rank')),
-          );
-        case 'focus':
-          return _ShortcutCardData(
-            shortcutId: 'focus',
-            title: language.t('focus_mode'),
-            icon: CupertinoIcons.bolt_fill,
-            onTap: () => unawaited(_pushAndRefresh('/focus')),
-          );
-        case 'block_apps':
-          return _ShortcutCardData(
-            shortcutId: 'block_apps',
-            title: language.t('block_apps_sites'),
-            icon: CupertinoIcons.nosign,
-            onTap: _openScreenTimeEntry,
-          );
-        case 'streak':
-          return _ShortcutCardData(
-            shortcutId: 'streak',
-            title: language.t('streak'),
-            icon: CupertinoIcons.flame_fill,
-            onTap: () => unawaited(_pushAndRefresh('/win-streak')),
-          );
-        case 'notes':
-          return _ShortcutCardData(
-            shortcutId: 'notes',
-            title: language.t('notes'),
-            icon: CupertinoIcons.doc_text_fill,
-            onTap: () => unawaited(_pushAndRefresh('/notes')),
-          );
-        default:
-          return null;
-      }
-    }
-
-    return _shortcutOrder
-        .where(_enabledShortcuts.contains)
-        .map(build)
-        .whereType<_ShortcutCardData>()
-        .toList(growable: false);
-  }
-
-  List<Object> _homeGridCards(LanguageProvider language, {
+  List<Object> _homeGridCards(
+    LanguageProvider language, {
     required int pendingTasks,
     required int habitsCount,
   }) {
@@ -1029,23 +663,130 @@ class _HomeScreenState extends State<HomeScreen> {
       pendingTasks: pendingTasks,
       habitsCount: habitsCount,
     );
-    final shortcuts = _shortcutCards(language);
-    return <Object>[...apps, ...shortcuts].take(_maxVisibleHomeItems).toList(
-      growable: false,
-    );
+    return <Object>[...apps].take(_maxVisibleHomeItems).toList(growable: false);
   }
 
   static const int _maxVisibleHomeItems = 4;
+
+  // ── One screen (L40, L44) ─────────────────────────────────────────────────
+  //
+  // The Control Center is one screen, as the base home is: nothing scrolls.
+  // Blackout always keeps at least its compact face, ruler included. When the
+  // full dashboard and square apps leave it less, the dashboard and the rows
+  // of apps give up the same share of their height, each never below what its
+  // content needs (L44: the dashboard used to give up everything alone, a thin
+  // band above near-square apps). The choice is made on the height there is,
+  // not on the number of apps.
+
+  /// Under the top bar, before the dashboard (as on the base home).
+  static const double _top = 77;
+
+  /// Between the blocks of the screen, and between two rows of apps.
+  static const double _gap = 12;
+
+  /// Under the Blackout card, as on the base home.
+  static const double _bottomGap = 12;
+
+  /// The Blackout card's compact face whole, ruler and figure (see
+  /// [BlackoutHeroCard]): what the rest of the screen always leaves it.
+  static const double _blackoutCompact = 236;
+
+  /// Below this the Blackout card cannot be drawn whole (very large text): the
+  /// page then scrolls to a card of [_blackoutCompact].
+  static const double _blackoutMin = 150;
+
+  /// A row of apps is never shorter than its card's content: the icon, the
+  /// add button and the name.
+  static const double _minTileHeight = 100;
+
+  /// The full dashboard's height, to decide whether it fits: the layout itself
+  /// uses the card's real height.
+  static const double _fullDashboardHeight = 192;
+
+  /// The dashboard at its smallest: the title and the figures on one line
+  /// each, beside a small ring.
+  static const double _bandDashboardMin = 86;
+
+  /// How the screen's height goes to the dashboard and to a row of apps when
+  /// Blackout keeps its compact face. [band] is the dashboard's height when the
+  /// full card does not fit (null: the full card); [tile] the tallest a row of
+  /// two apps may be. Both give up the same share of their natural height (the
+  /// full card, a square), and neither goes below its floor. An app alone on
+  /// its row is a band of [_minTileHeight] and takes no share ([bandRows]).
+  static ({double? band, double tile}) _share({
+    required double height,
+    required double width,
+    required int pairRows,
+    required int bandRows,
+    required bool showBlackout,
+  }) {
+    final square = (width - 40 - _gap) / 2;
+    final rows = pairRows + bandRows;
+    if (!showBlackout || rows == 0) return (band: null, tile: square);
+    final budget =
+        height -
+        _top -
+        _gap -
+        (rows - 1) * _gap -
+        _gap -
+        bandRows * _minTileHeight -
+        _blackoutCompact -
+        _bottomGap;
+    final natural = _fullDashboardHeight + pairRows * square;
+    if (budget >= natural) return (band: null, tile: square);
+    final share = budget / natural;
+    var band = _fullDashboardHeight * share;
+    var tile = square * share;
+    if (pairRows > 0 && tile < _minTileHeight) {
+      tile = _minTileHeight;
+      band = budget - pairRows * tile;
+    }
+    if (band < _bandDashboardMin) {
+      band = _bandDashboardMin;
+      if (pairRows > 0) {
+        tile = ((budget - band) / pairRows).clamp(_minTileHeight, square);
+      }
+    }
+    return (band: band, tile: tile);
+  }
+
+  /// The height of a row of two apps when the rows and Blackout share
+  /// [region]: [cap] (see [_share]), unless that leaves Blackout less than its
+  /// compact face, as a dashboard taller than planned does (very large text).
+  static double _tileHeight({
+    required double region,
+    required double cap,
+    required int pairRows,
+    required int bandRows,
+    required bool showBlackout,
+  }) {
+    final rows = pairRows + bandRows;
+    if (!showBlackout || pairRows == 0) return cap;
+    final fit =
+        (region -
+            (rows - 1) * _gap -
+            bandRows * _minTileHeight -
+            _gap -
+            _blackoutCompact) /
+        pairRows;
+    return fit.clamp(_minTileHeight, math.max(_minTileHeight, cap));
+  }
 
   @override
   Widget build(BuildContext context) {
     context.watch<ThemeProvider>();
     final taskProvider = context.watch<TaskProvider>();
     final habitProvider = context.watch<HabitProvider>();
-    final ceoProvider = context.watch<CeoModeProvider>();
     final language = context.watch<LanguageProvider>();
 
     final pendingTasks = taskProvider.tasks.where((t) => !t.completed).length;
+
+    // The height the screen has inside the safe area, read here: under the
+    // SafeArea below, the device's insets read as zero, and the split believed
+    // it had some 90 points more than the phone (L44).
+    final screen = MediaQuery.sizeOf(context);
+    final insets = MediaQuery.paddingOf(context);
+    final safeHeight = screen.height - insets.top - insets.bottom;
 
     return CupertinoPageScaffold(
       backgroundColor: AppColors.background,
@@ -1053,13 +794,16 @@ class _HomeScreenState extends State<HomeScreen> {
         child: SafeArea(
           child: FutureBuilder<DashboardSnapshot>(
             future: _snapshotFuture,
+            initialData: _heldSnapshot,
             builder: (context, snapshot) {
               final data = snapshot.data;
-              final rankName = (data?.rankName.trim().isNotEmpty ?? false)
-                  ? data!.rankName
-                  : 'Bronze';
               final habitsCount =
                   data?.totalHabits ?? habitProvider.habits.length;
+              // A reload swaps the future but keeps the last data: only the
+              // very first read shows a bone.
+              final scoreRead =
+                  snapshot.hasData ||
+                  snapshot.connectionState == ConnectionState.done;
               final today = _dateOnly(DateTime.now());
               final eventsToday = taskProvider.events.where((event) {
                 final raw = event.eventDate;
@@ -1073,146 +817,237 @@ class _HomeScreenState extends State<HomeScreen> {
                 pendingTasks: pendingTasks,
                 habitsCount: habitsCount,
               );
+              final showBlackout = _enabledDashboardWidgets.contains(
+                DashboardWidget.blackoutButton,
+              );
+              // The base home's card, with its gestures: a tap opens Blackout,
+              // a hold of a second on the key starts the session. Both guide
+              // steps sit on it: opening Blackout and running a session start
+              // from the same card.
+              // The rows of apps the screen holds: the four bones before the
+              // menu is read, nothing when there is no app.
+              // A row of two apps shares the height with the dashboard; an app
+              // alone on its row (one app, or the third of three) is a band.
+              final appCount = !_menuRead
+                  ? 4
+                  : (!_menu.isResolved ? 0 : visibleCards.length);
+              final pairRows = appCount ~/ 2;
+              final bandRows = appCount.isOdd ? 1 : 0;
+              final rows = pairRows + bandRows;
+              final share = _share(
+                height: safeHeight,
+                width: screen.width,
+                pairRows: pairRows,
+                bandRows: bandRows,
+                showBlackout: showBlackout,
+              );
+              final blackout = FirstRunBeacon(
+                steps: const {
+                  FirstRunStep.openBlackout,
+                  FirstRunStep.blackoutSession,
+                },
+                radius: blackoutHeroRadius,
+                child: const BlackoutHeroCard(),
+              );
 
-              return Stack(
-                children: [
-                  ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 80, 20, 96),
-                    children: [
-                      FutureBuilder<bool>(
-                        future: _pendingYesterdayValidationFuture,
-                        builder: (context, pendingSnapshot) {
-                          return _DashboardMainCard(
-                            wakeScore: data?.productivityScore ?? 0,
-                            tasksCount: pendingTasks,
-                            habitsCount: habitsCount,
-                            eventsCount: eventsToday,
-                            hasPendingYesterdayHabits:
-                                pendingSnapshot.data ?? false,
-                            onOpenDashboard: () async {
-                              await context.push('/dashboard');
-                              if (!mounted) return;
-                              // User may have validated yesterday's habits or
-                              // updated stats while on /dashboard. Recompute
-                              // both the snapshot and the yesterday-pending
-                              // flag so the home card reflects the new state.
-                              setState(() {
-                                _snapshotFuture = _insightsRepository
-                                    .getDashboardSnapshot();
-                                _pendingYesterdayValidationFuture =
-                                    _hasPendingYesterdayHabits();
-                              });
-                            },
-                          );
-                        },
+              // One light for the whole Control Center, while anything on it
+              // is still unread.
+              return Skeleton(
+                active:
+                    !scoreRead ||
+                    !_baseDataRead ||
+                    !_menuRead ||
+                    _winStreak == null,
+                child: Stack(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        20,
+                        _top,
+                        20,
+                        _bottomGap,
                       ),
-                      const SizedBox(height: 14),
-                      if (visibleCards.isEmpty)
-                        GlassCard(
-                          padding: const EdgeInsets.all(14),
-                          borderRadius: 18,
-                          border: Border.all(
-                            color: AppColors.glassBorder.withValues(alpha: 0.64),
-                            width: 0.65,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          FutureBuilder<bool>(
+                            future: _pendingYesterdayValidationFuture,
+                            builder: (context, pendingSnapshot) {
+                              return FirstRunBeacon(
+                                step: FirstRunStep.dashboard,
+                                radius: share.band == null ? 28 : 24,
+                                child: _DashboardMainCard(
+                                  band: share.band,
+                                  wakeScore: scoreRead
+                                      ? data?.productivityScore ?? 0
+                                      : null,
+                                  tasksCount: _baseDataRead
+                                      ? pendingTasks
+                                      : null,
+                                  habitsCount: _baseDataRead || data != null
+                                      ? habitsCount
+                                      : null,
+                                  eventsCount: _baseDataRead
+                                      ? eventsToday
+                                      : null,
+                                  hasPendingYesterdayHabits:
+                                      pendingSnapshot.data ?? false,
+                                  onOpenDashboard: () async {
+                                    await context.push('/dashboard');
+                                    if (!mounted) return;
+                                    // User may have validated yesterday's habits or
+                                    // updated stats while on /dashboard. Recompute
+                                    // both the snapshot and the yesterday-pending
+                                    // flag so the home card reflects the new state.
+                                    setState(() {
+                                      _snapshotFuture = _insightsRepository
+                                          .getDashboardSnapshot();
+                                      _pendingYesterdayValidationFuture =
+                                          _hasPendingYesterdayHabits();
+                                    });
+                                  },
+                                ),
+                              );
+                            },
                           ),
-                          child: Text(
-                            'No mini-app enabled. Use profile menu to activate at least one.',
-                            style: AppTypography.footnote.copyWith(
-                              fontSize: 12,
-                              color: AppColors.secondaryLabel,
+                          const SizedBox(height: _gap),
+                          Expanded(
+                            child: LayoutBuilder(
+                              builder: (context, box) {
+                                // Until the configuration is read, the menu
+                                // names no app and no prompt to enable one: both
+                                // would be a claim about a choice we have not
+                                // read yet. Bones stand where the apps go during
+                                // the read; a menu still unresolved after it
+                                // shows nothing.
+                                final tile = _tileHeight(
+                                  region: box.maxHeight,
+                                  cap: share.tile,
+                                  pairRows: pairRows,
+                                  bandRows: bandRows,
+                                  showBlackout: showBlackout,
+                                );
+                                final Widget apps;
+                                if (!_menuRead) {
+                                  apps = _AppsGridBone(tileHeight: tile);
+                                } else if (!_menu.isResolved) {
+                                  apps = const SizedBox.shrink();
+                                } else if (visibleCards.isEmpty) {
+                                  apps = _AddMiniAppRow(
+                                    onTap: _openSecondaryMenu,
+                                  );
+                                } else {
+                                  apps = _PrimaryAppsGrid(
+                                    cards: visibleCards,
+                                    tileHeight: tile,
+                                  );
+                                }
+                                final error = snapshot.hasError
+                                    ? GestureDetector(
+                                        onTap: _reloadSnapshot,
+                                        child: GlassCard(
+                                          padding: const EdgeInsets.all(12),
+                                          borderRadius: 12,
+                                          border: Border.all(
+                                            color: AppColors.primaryOrange
+                                                .withValues(alpha: 0.28),
+                                            width: 0.6,
+                                          ),
+                                          child: Text(
+                                            '${language.t('home_dashboard_load_failed')}. ${language.t('home_dashboard_retry_hint')}',
+                                            style: AppTypography.caption1
+                                                .copyWith(
+                                                  fontSize: 11,
+                                                  color:
+                                                      AppColors.secondaryLabel,
+                                                ),
+                                          ),
+                                        ),
+                                      )
+                                    : null;
+                                final appsHeight = rows == 0
+                                    ? 0.0
+                                    : pairRows * tile +
+                                          bandRows * _minTileHeight +
+                                          (rows - 1) * _gap;
+                                final rest = box.maxHeight - appsHeight - _gap;
+                                // Very large text: a whole card below the fold
+                                // rather than a squeezed one.
+                                if (showBlackout && rest < _blackoutMin) {
+                                  return SingleChildScrollView(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        apps,
+                                        if (error != null) ...[
+                                          const SizedBox(height: _gap),
+                                          error,
+                                        ],
+                                        const SizedBox(height: _gap),
+                                        SizedBox(
+                                          height: _blackoutCompact,
+                                          child: blackout,
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    apps,
+                                    if (error != null) ...[
+                                      const SizedBox(height: _gap),
+                                      error,
+                                    ],
+                                    if (showBlackout) ...[
+                                      const SizedBox(height: _gap),
+                                      Expanded(child: blackout),
+                                    ],
+                                  ],
+                                );
+                              },
                             ),
                           ),
-                        )
-                      else
-                        _PrimaryAppsGrid(
-                          cards: visibleCards,
-                          blackoutCard:
-                              _enabledDashboardWidgets.contains(
-                                DashboardWidget.blackoutButton,
-                              )
-                              ? _BlackoutGridCard(
-                                  title: language.t('blackout_mode'),
-                                  statusLabel: language.t('max_focus'),
-                                  onOpenCeoMode: () => context.push('/ceo-mode'),
-                                )
-                              : null,
-                        ),
-                      if (_enabledDashboardWidgets.contains(
-                            DashboardWidget.blackoutButton,
-                          ) &&
-                          visibleCards.length != 1) ...[
-                        const SizedBox(height: 16),
-                        _CeoModeCard(
-                          statusLabel: ceoProvider.homeCardLabel,
-                          title: language.t('blackout_mode'),
-                          maxFocusLabel: language.t('max_focus'),
-                          sessionPrefix: language.t('session_prefix'),
-                          exitPrefix: language.t('exit_prefix'),
-                          onOpenCeoMode: () => context.push('/ceo-mode'),
-                        ),
-                      ],
-                      if (snapshot.hasError) ...[
-                        const SizedBox(height: 12),
-                        GestureDetector(
-                          onTap: _reloadSnapshot,
-                          child: GlassCard(
-                            padding: const EdgeInsets.all(12),
-                            borderRadius: 12,
-                            border: Border.all(
-                              color: AppColors.primaryOrange.withValues(
-                                alpha: 0.28,
+                        ],
+                      ),
+                    ),
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: ClipRect(
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  18,
+                                  20,
+                                  14,
+                                ),
+                                child: _TopShortcutsBar(
+                                  winStreak: _winStreak,
+                                  onOpenMenu: _openSecondaryMenu,
+                                  onOpenRank: () => context.push('/upgrade'),
+                                  onOpenNotes: () => context.push('/notes'),
+                                  onOpenStreak: () =>
+                                      context.push('/win-streak'),
+                                ),
                               ),
-                              width: 0.6,
-                            ),
-                            child: Text(
-                              '${language.t('home_dashboard_load_failed')}. ${language.t('home_dashboard_retry_hint')}',
-                              style: AppTypography.caption1.copyWith(
-                                fontSize: 11,
-                                color: AppColors.secondaryLabel,
-                              ),
-                            ),
+                              const OfflineBanner(),
+                            ],
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: ClipRect(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                20,
-                                18,
-                                20,
-                                14,
-                              ),
-                              child: _TopShortcutsBar(
-                                rankName: rankName,
-                                winStreak: _winStreak,
-                                enabledShortcuts: _enabledShortcuts,
-                                isPremium: _isPremiumUser,
-                                onOpenMenu: _openSecondaryMenu,
-                                onOpenRank: () => context.push('/upgrade'),
-                                onOpenFocus: _openFocusQuickStart,
-                                onOpenNotes: () => context.push('/notes'),
-                                onOpenStreak: () =>
-                                    context.push('/win-streak'),
-                              ),
-                            ),
-                            const OfflineBanner(),
-                          ],
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               );
             },
           ),
@@ -1222,309 +1057,18 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _ModuleControlRow extends StatelessWidget {
-  final _ModuleToggleOption option;
-  final bool enabled;
-  final bool saving;
-  final bool locked;
-  final ValueChanged<bool> onChanged;
-
-  const _ModuleControlRow({
-    required this.option,
-    required this.enabled,
-    required this.saving,
-    this.locked = false,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final language = context.watch<LanguageProvider>();
-    return _MenuPressable(
-      pressedScale: 0.98,
-      onTap: saving || locked ? null : () => onChanged(!enabled),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        height: 64,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          color: enabled
-              ? const Color(0xFF4C7DFF).withValues(alpha: 0.06)
-              : CupertinoColors.white.withValues(alpha: 0.04),
-          border: Border.all(
-            color: enabled
-                ? const Color(0xFF4C7DFF).withValues(alpha: 0.35)
-                : CupertinoColors.white.withValues(alpha: 0.06),
-            width: 1,
-          ),
-          boxShadow: [
-            const BoxShadow(
-              color: Color(0x08000000),
-              blurRadius: 14,
-              offset: Offset(0, 6),
-              spreadRadius: -10,
-            ),
-            if (enabled)
-              BoxShadow(
-                color: const Color(0xFF4C7DFF).withValues(alpha: 0.15),
-                blurRadius: 12,
-                spreadRadius: -4,
-              ),
-          ],
-        ),
-        child: Opacity(
-          opacity: locked ? 0.42 : 1,
-          child: Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      AppColors.cardBackgroundAlt,
-                      AppColors.cardBackgroundStrong,
-                    ],
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: Icon(
-                  option.icon,
-                  size: 18,
-                  color: enabled
-                      ? const Color(0xFF4C7DFF)
-                      : AppColors.tertiaryLabel,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  language.t(option.titleKey),
-                  style: AppTypography.callout.copyWith(
-                    fontSize: 14,
-                    color: AppColors.label,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              if (saving)
-                const CupertinoActivityIndicator()
-              else
-                TweenAnimationBuilder<double>(
-                  key: ValueKey('${option.moduleId}-$enabled'),
-                  tween: Tween<double>(begin: 0.92, end: 1),
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutBack,
-                  builder: (context, scale, child) {
-                    return Transform.scale(scale: scale, child: child);
-                  },
-                  child: CupertinoSwitch(
-                    value: enabled,
-                    onChanged: onChanged,
-                    activeTrackColor: const Color(0xFF4C7DFF),
-                    inactiveTrackColor: CupertinoColors.white.withValues(
-                      alpha: 0.15,
-                    ),
-                    thumbColor: CupertinoColors.white,
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MenuPressable extends StatefulWidget {
-  final Widget child;
-  final VoidCallback? onTap;
-  final double pressedScale;
-
-  const _MenuPressable({
-    required this.child,
-    required this.onTap,
-    required this.pressedScale,
-  });
-
-  @override
-  State<_MenuPressable> createState() => _MenuPressableState();
-}
-
-class _MenuPressableState extends State<_MenuPressable> {
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onTap: widget.onTap,
-      onTapDown: widget.onTap == null
-          ? null
-          : (_) => setState(() => _pressed = true),
-      onTapUp: widget.onTap == null
-          ? null
-          : (_) => setState(() => _pressed = false),
-      onTapCancel: widget.onTap == null
-          ? null
-          : () => setState(() => _pressed = false),
-      child: AnimatedScale(
-        scale: _pressed ? widget.pressedScale : 1,
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOut,
-        child: widget.child,
-      ),
-    );
-  }
-}
-
-class _InteractiveLift extends StatefulWidget {
-  final Widget child;
-  final VoidCallback? onTap;
-  final double borderRadius;
-  final double hoverScale;
-  final double pressedScale;
-  final Color glowColor;
-  final Color? longPressGlowColor;
-
-  const _InteractiveLift({
-    required this.child,
-    required this.onTap,
-    required this.borderRadius,
-    required this.glowColor,
-    this.hoverScale = 1.012,
-    this.pressedScale = 1.022,
-    this.longPressGlowColor,
-  });
-
-  @override
-  State<_InteractiveLift> createState() => _InteractiveLiftState();
-}
-
-class _InteractiveLiftState extends State<_InteractiveLift> {
-  bool _isHovered = false;
-  bool _isPressed = false;
-  bool _isLongPressed = false;
-
-  bool get _interactive => widget.onTap != null;
-
-  @override
-  Widget build(BuildContext context) {
-    final scale = _isPressed
-        ? widget.pressedScale
-        : (_isHovered ? widget.hoverScale : 1.0);
-    final lift = _isPressed ? -1.0 : (_isHovered ? -2.0 : 0.0);
-    final glow = _isLongPressed
-        ? (widget.longPressGlowColor ?? widget.glowColor)
-        : widget.glowColor;
-
-    return MouseRegion(
-      cursor: _interactive
-          ? SystemMouseCursors.click
-          : SystemMouseCursors.basic,
-      onEnter: _interactive ? (_) => setState(() => _isHovered = true) : null,
-      onExit: _interactive
-          ? (_) {
-              if (!mounted) return;
-              setState(() {
-                _isHovered = false;
-                _isPressed = false;
-                _isLongPressed = false;
-              });
-            }
-          : null,
-      child: GestureDetector(
-        onTap: _interactive ? widget.onTap : null,
-        onTapDown: _interactive
-            ? (_) => setState(() {
-                _isPressed = true;
-              })
-            : null,
-        onTapUp: _interactive
-            ? (_) => setState(() => _isPressed = false)
-            : null,
-        onTapCancel: _interactive
-            ? () => setState(() => _isPressed = false)
-            : null,
-        onLongPressStart: _interactive && widget.longPressGlowColor != null
-            ? (_) => setState(() => _isLongPressed = true)
-            : null,
-        onLongPressEnd: _interactive && widget.longPressGlowColor != null
-            ? (_) => setState(() => _isLongPressed = false)
-            : null,
-        behavior: HitTestBehavior.translucent,
-        child: AnimatedScale(
-          scale: scale,
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            transform: Matrix4.translationValues(0, lift, 0),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(widget.borderRadius),
-              boxShadow: [
-                BoxShadow(
-                  color: glow.withValues(
-                    alpha: _isLongPressed
-                        ? 0.2
-                        : (_isPressed ? 0.2 : (_isHovered ? 0.14 : 0.06)),
-                  ),
-                  blurRadius: _isLongPressed
-                      ? 20
-                      : (_isPressed ? 24 : (_isHovered ? 18 : 8)),
-                  offset: Offset(
-                    0,
-                    _isLongPressed
-                        ? 6
-                        : (_isPressed ? 6 : (_isHovered ? 8 : 4)),
-                  ),
-                  spreadRadius: _isLongPressed
-                      ? -8
-                      : (_isPressed ? -10 : (_isHovered ? -12 : -16)),
-                ),
-                BoxShadow(
-                  color: AppColors.glassShadow.withValues(
-                    alpha: _isPressed ? 0.18 : (_isHovered ? 0.24 : 0.14),
-                  ),
-                  blurRadius: _isPressed ? 12 : (_isHovered ? 14 : 10),
-                  offset: Offset(0, _isPressed ? 5 : (_isHovered ? 8 : 4)),
-                  spreadRadius: -10,
-                ),
-              ],
-            ),
-            child: widget.child,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _TopShortcutsBar extends StatelessWidget {
-  final String rankName;
-  final int winStreak;
-  final Set<String> enabledShortcuts;
-  final bool isPremium;
+  /// Null until read.
+  final int? winStreak;
   final VoidCallback onOpenMenu;
   final VoidCallback onOpenRank;
-  final VoidCallback onOpenFocus;
   final VoidCallback onOpenNotes;
   final VoidCallback onOpenStreak;
 
   const _TopShortcutsBar({
-    required this.rankName,
     required this.winStreak,
-    required this.enabledShortcuts,
-    required this.isPremium,
     required this.onOpenMenu,
     required this.onOpenRank,
-    required this.onOpenFocus,
     required this.onOpenNotes,
     required this.onOpenStreak,
   });
@@ -1533,58 +1077,55 @@ class _TopShortcutsBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        _InteractiveLift(
-          onTap: onOpenMenu,
-          borderRadius: 24,
-          glowColor: AppColors.edgeGlowSoft,
-          child: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  AppColors.backgroundLight.withValues(alpha: 0.30),
-                  AppColors.surface.withValues(alpha: 0.20),
-                ],
+        // The only first-run step with no card of its own: picking an app
+        // happens through this menu, so the profile circle is its target.
+        // Radius 22 on a 44pt circle makes the halo land as a ring, not a box.
+        FirstRunBeacon(
+          step: FirstRunStep.addApp,
+          radius: 22,
+          child: InteractiveLift(
+            onTap: onOpenMenu,
+            borderRadius: 24,
+            glowColor: AppColors.edgeGlowSoft,
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    AppColors.backgroundLight.withValues(alpha: 0.30),
+                    AppColors.surface.withValues(alpha: 0.20),
+                  ],
+                ),
+                border: Border.all(
+                  color: AppColors.glassBorder.withValues(alpha: 0.22),
+                  width: 0.5,
+                ),
               ),
-              border: Border.all(
-                color: AppColors.glassBorder.withValues(alpha: 0.22),
-                width: 0.5,
+              child: Icon(
+                CupertinoIcons.person_fill,
+                color: AppColors.secondaryLabel,
+                size: 18,
               ),
-            ),
-            child: Icon(
-              CupertinoIcons.person_fill,
-              color: AppColors.secondaryLabel,
-              size: 18,
             ),
           ),
         ),
         const SizedBox(width: 9),
-        SizedBox(
-          width: 126,
-          child: _ShortcutPill(
-            label: isPremium ? 'Premium' : 'WakeApp Pro',
-            icon: isPremium
-                ? CupertinoIcons.checkmark_seal_fill
-                : CupertinoIcons.arrow_up_circle_fill,
-            iconColor: isPremium
-                ? AppColors.success
-                : AppColors.secondaryLabel,
+        Flexible(
+          // The Control Center is God's home: whoever sees this bar is on it.
+          child: ShortcutPill(
+            label: context.watch<LanguageProvider>().t('base_home_plan_god'),
+            icon: CupertinoIcons.checkmark_seal_fill,
+            iconColor: AppColors.success,
             labelColor: AppColors.secondaryLabel,
-            labelFontSize: isPremium ? 15 : null,
-            labelFontWeight: isPremium ? FontWeight.w700 : null,
-            iconSize: isPremium ? 15 : 12,
+            labelFontSize: 15,
+            labelFontWeight: FontWeight.w700,
+            iconSize: 15,
             onTap: onOpenRank,
           ),
-        ),
-        const SizedBox(width: 7),
-        _ShortcutCircle(
-          icon: CupertinoIcons.bolt_fill,
-          iconColor: AppColors.secondaryLabel,
-          onTap: onOpenFocus,
         ),
         const SizedBox(width: 7),
         _ShortcutCircle(
@@ -1593,98 +1134,8 @@ class _TopShortcutsBar extends StatelessWidget {
           onTap: onOpenNotes,
         ),
         const SizedBox(width: 7),
-        _StreakPill(streak: winStreak, onTap: onOpenStreak),
+        StreakPill(streak: winStreak, onTap: onOpenStreak),
       ],
-    );
-  }
-}
-
-class _ShortcutPill extends StatelessWidget {
-  final String label;
-  final IconData icon;
-  final Color iconColor;
-  final Color labelColor;
-  final VoidCallback onTap;
-  final Widget? leading;
-  final double? labelFontSize;
-  final FontWeight? labelFontWeight;
-  final double iconSize;
-
-  const _ShortcutPill({
-    required this.label,
-    required this.icon,
-    required this.iconColor,
-    required this.labelColor,
-    required this.onTap,
-    this.leading,
-    this.labelFontSize,
-    this.labelFontWeight,
-    this.iconSize = 12,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return _InteractiveLift(
-      onTap: onTap,
-      borderRadius: 18,
-      glowColor: labelColor.withValues(alpha: 0.18),
-      child: Container(
-        height: 44,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              AppColors.backgroundLight.withValues(alpha: 0.30),
-              AppColors.surface.withValues(alpha: 0.20),
-            ],
-          ),
-          border: Border.all(
-            color: AppColors.glassBorder.withValues(alpha: 0.22),
-            width: 0.5,
-          ),
-        ),
-        child: Stack(
-          children: [
-            Positioned(
-              top: 1,
-              left: 8,
-              right: 8,
-              child: Container(
-                height: 1,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  color: AppColors.glassHighlight.withValues(alpha: 0.22),
-                ),
-              ),
-            ),
-            Positioned.fill(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  children: [
-                    leading ?? Icon(icon, color: iconColor, size: iconSize),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.footnote.copyWith(
-                          fontSize: labelFontSize ?? 35 / 3,
-                          fontWeight: labelFontWeight ?? FontWeight.w600,
-                          color: labelColor,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -1702,7 +1153,7 @@ class _ShortcutCircle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _InteractiveLift(
+    return InteractiveLift(
       onTap: onTap,
       borderRadius: 16,
       glowColor: AppColors.edgeGlowSoft.withValues(alpha: 0.62),
@@ -1746,69 +1197,22 @@ class _ShortcutCircle extends StatelessWidget {
   }
 }
 
-class _StreakPill extends StatelessWidget {
-  final int streak;
-  final VoidCallback onTap;
-
-  const _StreakPill({required this.streak, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return _InteractiveLift(
-      onTap: onTap,
-      borderRadius: 18,
-      glowColor: AppColors.warning.withValues(alpha: 0.18),
-      child: Container(
-        constraints: const BoxConstraints(minWidth: 52, minHeight: 44),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              AppColors.backgroundLight.withValues(alpha: 0.30),
-              AppColors.surface.withValues(alpha: 0.20),
-            ],
-          ),
-          border: Border.all(
-            color: AppColors.glassBorder.withValues(alpha: 0.22),
-            width: 0.5,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              CupertinoIcons.flame_fill,
-              size: 14,
-              color: AppColors.warning,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              '$streak',
-              style: AppTypography.footnote.copyWith(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: AppColors.warning,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _DashboardMainCard extends StatelessWidget {
-  final int wakeScore;
-  final int tasksCount;
-  final int habitsCount;
-  final int eventsCount;
+  /// Each figure is null until read, and drawn as a bone until then.
+  final int? wakeScore;
+  final int? tasksCount;
+  final int? habitsCount;
+  final int? eventsCount;
   final bool hasPendingYesterdayHabits;
   final VoidCallback onOpenDashboard;
 
+  /// When the full card does not fit the screen, the height it is given: one
+  /// band, the title and the figures on one line each beside the ring, all of
+  /// them larger as the band is taller (L40, L44). Null: the full card.
+  final double? band;
+
   const _DashboardMainCard({
+    required this.band,
     required this.wakeScore,
     required this.tasksCount,
     required this.habitsCount,
@@ -1819,14 +1223,112 @@ class _DashboardMainCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _InteractiveLift(
+    final language = context.watch<LanguageProvider>();
+    final figures = [
+      (tasksCount, language.t('l16_tasks')),
+      (habitsCount, language.t('paywall_god_inc_habits')),
+      (eventsCount, language.t('events')),
+    ];
+    // Its line is kept when hidden, so the card does not grow when the check
+    // answers.
+    final yesterday = Visibility(
+      visible: hasPendingYesterdayHabits,
+      maintainSize: true,
+      maintainAnimation: true,
+      maintainState: true,
+      child: Text(
+        language.t('l16_habits_yesterday_not_validated'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: AppTypography.caption1.copyWith(
+          fontSize: 11,
+          color: AppColors.primaryOrange,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+    final bandHeight = band;
+    if (bandHeight != null) {
+      // The title keeps one size whatever the phone; the ring follows the
+      // band's height, and from 120 points the figures stand in columns, each
+      // number over its label, so the height is filled by what the card says
+      // rather than by larger type.
+      final ring = (bandHeight - 40).clamp(62.0, 100.0);
+      final columns = bandHeight >= 120;
+      return InteractiveLift(
+        onTap: onOpenDashboard,
+        borderRadius: 26,
+        hoverScale: 1.018,
+        pressedScale: 1.028,
+        glowColor: AppColors.edgeGlow,
+        child: GlassCard(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          borderRadius: 24,
+          level: GlassCardLevel.standard,
+          showEdgeGlow: false,
+          gradientColors: [
+            AppColors.cardBackgroundStrong.withValues(alpha: 0.72),
+            AppColors.cardBase.withValues(alpha: 0.68),
+          ],
+          border: Border.all(
+            color: AppColors.border.withValues(alpha: 0.32),
+            width: 0.4,
+          ),
+          // At least the band's height, the content centred in it; taller only
+          // if very large text needs it, and the apps below make room.
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: bandHeight - 24),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        language.t('paywall_god_inc_dashboard'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.largeTitle.copyWith(
+                          fontSize: 22,
+                          height: 1.0,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.label,
+                        ),
+                      ),
+                      SizedBox(height: columns ? 14 : 8),
+                      _DashboardFigures(
+                        figures: figures,
+                        inline: !columns,
+                        columns: columns,
+                      ),
+                      // The ring sets the card's height, so the warning can
+                      // come and go without the card moving: the text stays
+                      // centred beside it.
+                      if (hasPendingYesterdayHabits) ...[
+                        const SizedBox(height: 6),
+                        yesterday,
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                _ScoreRing(wakeScore: wakeScore, size: ring),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return InteractiveLift(
       onTap: onOpenDashboard,
       borderRadius: 30,
       hoverScale: 1.018,
       pressedScale: 1.028,
       glowColor: AppColors.edgeGlow,
       child: GlassCard(
-        padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
+        // 16 in, as the cards under it (L42).
+        padding: const EdgeInsets.fromLTRB(16, 22, 20, 18),
         borderRadius: 28,
         level: GlassCardLevel.standard,
         showEdgeGlow: false,
@@ -1838,91 +1340,95 @@ class _DashboardMainCard extends StatelessWidget {
           color: AppColors.border.withValues(alpha: 0.32),
           width: 0.4,
         ),
-        child: SizedBox(
-          height: 148,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Dashboard',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTypography.largeTitle.copyWith(
-                        fontSize: 30,
-                        height: 0.95,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.label,
-                      ),
-                    ),
-                    const Spacer(),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _DashboardMetric(value: tasksCount, label: 'Tasks'),
-                        const SizedBox(width: 22),
-                        _DashboardMetric(value: habitsCount, label: 'Habits'),
-                        const SizedBox(width: 22),
-                        _DashboardMetric(value: eventsCount, label: 'Events'),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    if (hasPendingYesterdayHabits)
-                      Text(
-                        'Habits from yesterday not validated',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.caption1.copyWith(
-                          fontSize: 11,
-                          color: AppColors.primaryOrange,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      )
-                    else
-                      const SizedBox(height: 12),
-                  ],
-                ),
+        // The title takes the card's width and the figures stack beside the
+        // score ring: side by side next to it, both were cut short on every
+        // phone ("Tableau de ...", "Habitu...").
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              language.t('paywall_god_inc_dashboard'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.largeTitle.copyWith(
+                fontSize: 30,
+                height: 0.95,
+                fontWeight: FontWeight.w800,
+                color: AppColors.label,
               ),
-              const SizedBox(width: 12),
-              Container(
-                width: 104,
-                height: 104,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: AppColors.white.withValues(alpha: 0.28),
-                    width: 1.0,
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _DashboardFigures(figures: figures),
+                      const SizedBox(height: 8),
+                      yesterday,
+                    ],
                   ),
                 ),
-                child: Center(
-                  child: Container(
-                    width: 92,
-                    height: 92,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: AppColors.white.withValues(alpha: 0.1),
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        '$wakeScore',
-                        style: AppTypography.timer.copyWith(
-                          fontSize: 60,
-                          height: 0.95,
-                          color: AppColors.label,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
+                const SizedBox(width: 12),
+                _ScoreRing(wakeScore: wakeScore),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The wake score in its double ring; a bone until read.
+class _ScoreRing extends StatelessWidget {
+  final int? wakeScore;
+
+  /// The outer ring's diameter; the inner ring and the figure follow it.
+  final double size;
+
+  const _ScoreRing({required this.wakeScore, this.size = 104});
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = size / 104;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: AppColors.label.withValues(alpha: 0.16),
+          width: 1.0,
+        ),
+      ),
+      child: Center(
+        child: Container(
+          width: 92 * scale,
+          height: 92 * scale,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: AppColors.label.withValues(alpha: 0.07),
+              width: 0.8,
+            ),
+          ),
+          child: Center(
+            child: BoneSwap(
+              pending: wakeScore == null,
+              bone: Bone.circle(size: 56 * scale),
+              child: Text(
+                '${wakeScore ?? ''}',
+                style: AppTypography.timer.copyWith(
+                  fontSize: 60 * scale,
+                  height: 0.95,
+                  color: AppColors.label,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1930,36 +1436,138 @@ class _DashboardMainCard extends StatelessWidget {
   }
 }
 
-class _DashboardMetric extends StatelessWidget {
-  final int value;
-  final String label;
+/// The card's figures, one per line: each number set to the right of a
+/// column as wide as the widest of them, then its label. A single digit lines
+/// up with the title, and the labels line up with each other.
+class _DashboardFigures extends StatelessWidget {
+  /// Each value is null until read: a bone.
+  final List<(int?, String)> figures;
 
-  const _DashboardMetric({required this.value, required this.label});
+  /// On one line, for the band. Shrinks rather than cuts a label.
+  final bool inline;
+
+  /// Side by side, each number over its label, for a band of some height.
+  /// Shrinks rather than cuts a label.
+  final bool columns;
+
+  const _DashboardFigures({
+    required this.figures,
+    this.inline = false,
+    this.columns = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final valueStyle = AppTypography.mono.copyWith(
+      fontSize: 24,
+      height: 0.95,
+      color: AppColors.label,
+      fontWeight: FontWeight.w800,
+    );
+    final labelStyle = AppTypography.caption1.copyWith(
+      fontSize: 12,
+      letterSpacing: 0.7,
+      color: AppColors.secondaryLabel,
+      fontWeight: FontWeight.w700,
+    );
+    // A bone is one digit wide, the usual figure: the labels stay put when
+    // it loads.
+    final digit = TextPainter(
+      text: TextSpan(
+        text: '0',
+        style: DefaultTextStyle.of(context).style.merge(valueStyle),
+      ),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final digitWidth = digit.width;
+    digit.dispose();
+    if (columns) {
+      final value = valueStyle.copyWith(fontSize: 22);
+      final label = labelStyle.copyWith(letterSpacing: 0);
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: AlignmentDirectional.centerStart,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (index, (number, name)) in figures.indexed) ...[
+              if (index > 0) const SizedBox(width: 14),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  BoneSwap(
+                    pending: number == null,
+                    alignment: AlignmentDirectional.centerStart,
+                    bone: Bone.text(value, width: digitWidth),
+                    child: Text('${number ?? ''}', maxLines: 1, style: value),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(name, maxLines: 1, style: label),
+                ],
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+    if (inline) {
+      final smallValue = valueStyle.copyWith(fontSize: 16);
+      final smallLabel = labelStyle.copyWith(fontSize: 11, letterSpacing: 0);
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: AlignmentDirectional.centerStart,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (index, (value, label)) in figures.indexed) ...[
+              if (index > 0) const SizedBox(width: 12),
+              BoneSwap(
+                pending: value == null,
+                alignment: AlignmentDirectional.centerEnd,
+                bone: Bone.text(smallValue, width: digitWidth * 0.75),
+                child: Text('${value ?? ''}', maxLines: 1, style: smallValue),
+              ),
+              const SizedBox(width: 5),
+              Text(label, maxLines: 1, style: smallLabel),
+            ],
+          ],
+        ),
+      );
+    }
+    return Table(
+      columnWidths: const {0: IntrinsicColumnWidth(), 1: FlexColumnWidth()},
+      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
       children: [
-        Text(
-          '$value',
-          style: AppTypography.mono.copyWith(
-            fontSize: 24,
-            height: 0.95,
-            color: AppColors.label,
-            fontWeight: FontWeight.w800,
+        for (final (index, (value, label)) in figures.indexed)
+          TableRow(
+            children: [
+              Padding(
+                padding: EdgeInsets.only(top: index == 0 ? 0 : 8),
+                child: BoneSwap(
+                  pending: value == null,
+                  alignment: AlignmentDirectional.centerEnd,
+                  bone: Bone.text(valueStyle, width: digitWidth),
+                  child: Text('${value ?? ''}', maxLines: 1, style: valueStyle),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsetsDirectional.only(
+                  start: 10,
+                  top: index == 0 ? 0 : 8,
+                ),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: labelStyle,
+                ),
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          label,
-          style: AppTypography.caption1.copyWith(
-            fontSize: 12,
-            letterSpacing: 0.7,
-            color: AppColors.secondaryLabel,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
       ],
     );
   }
@@ -1987,44 +1595,213 @@ class _PrimaryAppCardData {
   });
 }
 
+/// The apps grid before the menu configuration is read: the four squares
+/// most menus have, in the cards' own glass, with the icon and the name as
+/// bones. It says that apps go here, not which ones.
+class _AppsGridBone extends StatelessWidget {
+  const _AppsGridBone({required this.tileHeight});
+
+  /// The rows' height, as the apps will have it.
+  final double tileHeight;
+
+  static const _nameWidths = [0.5, 0.62, 0.7, 0.58];
+
+  @override
+  Widget build(BuildContext context) {
+    Widget card(double nameWidth) => SizedBox(
+      height: tileHeight,
+      child: GlassCard(
+        padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+        borderRadius: 24,
+        level: GlassCardLevel.subtle,
+        showEdgeGlow: false,
+        gradientColors: [AppColors.cardRaised, AppColors.cardBase],
+        border: Border.all(
+          color: AppColors.border.withValues(alpha: 0.28),
+          width: 0.4,
+        ),
+        child: SizedBox.expand(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Bone(width: 54, height: 54, radius: 18),
+              const Spacer(),
+              FractionallySizedBox(
+                widthFactor: nameWidth,
+                child: Bone.text(AppTypography.mono.copyWith(fontSize: 18)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    Widget row(int first) => Row(
+      children: [
+        Expanded(child: card(_nameWidths[first])),
+        const SizedBox(width: 14),
+        Expanded(child: card(_nameWidths[first + 1])),
+      ],
+    );
+    return Column(children: [row(0), const SizedBox(height: 14), row(2)]);
+  }
+}
+
+/// An empty centre says where its apps come from: a row made like the app
+/// cards, which opens the menu where they are switched on (L42). It used to be
+/// a line of small grey text with nothing to touch.
+class _AddMiniAppRow extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _AddMiniAppRow({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final isFr = context
+        .watch<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
+    return Semantics(
+      button: true,
+      child: InteractiveLift(
+        onTap: onTap,
+        borderRadius: 24,
+        hoverScale: 1.012,
+        pressedScale: 1.02,
+        glowColor: AppColors.edgeGlowSoft,
+        child: GlassCard(
+          padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
+          borderRadius: 24,
+          level: GlassCardLevel.subtle,
+          showEdgeGlow: false,
+          gradientColors: [AppColors.cardRaised, AppColors.cardBase],
+          border: Border.all(
+            color: AppColors.border.withValues(alpha: 0.28),
+            width: 0.4,
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  color: AppColors.background.withValues(alpha: 0.46),
+                  border: Border.all(
+                    color: AppColors.label.withValues(alpha: 0.08),
+                    width: 0.8,
+                  ),
+                ),
+                child: Icon(
+                  CupertinoIcons.plus,
+                  size: 20,
+                  color: AppColors.label,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      isFr ? 'Ajouter une mini-app' : 'Add a mini-app',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.headline.copyWith(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.label,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      isFr ? 'Choisis jusqu\'à 4 apps' : 'Pick up to 4 apps',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.footnote.copyWith(
+                        fontSize: 13,
+                        color: AppColors.secondaryLabel,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                CupertinoIcons.chevron_right,
+                size: 16,
+                color: AppColors.tertiaryLabel,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PrimaryAppsGrid extends StatelessWidget {
   final List<Object> cards;
-  final Widget? blackoutCard;
 
-  const _PrimaryAppsGrid({required this.cards, this.blackoutCard});
+  /// The height of each row: square, or shorter so the screen holds (see
+  /// `_HomeScreenState._tileHeight`).
+  final double tileHeight;
+
+  const _PrimaryAppsGrid({required this.cards, required this.tileHeight});
 
   Widget _cardWidget(Object data, {required bool compact}) {
     if (data is _PrimaryAppCardData) {
-      return _PrimaryAppCard(data: data, compact: compact);
-    }
-    if (data is _ShortcutCardData) {
-      return _ShortcutCard(data: data, compact: compact);
+      // While the first-run guide is asking for this app, the card itself
+      // blinks. The guide points; the user does the tapping.
+      return FirstRunBeacon(
+        group: _firstRunGroupForModule(data.moduleId),
+        child: _PrimaryAppCard(data: data, compact: compact),
+      );
     }
     return const SizedBox.shrink();
   }
 
+  /// Which first-run steps this app card can satisfy.
+  ///
+  /// A card answers for **every** step of its group — the guide walks several
+  /// steps inside one app (a goal, then a habit, then the week grid), and the
+  /// card must keep blinking through all of them.
+  static FirstRunGroup? _firstRunGroupForModule(String moduleId) =>
+      switch (moduleId) {
+        'Pareto' => FirstRunGroup.todo,
+        'Habits' => FirstRunGroup.habits,
+        'Calendar' => FirstRunGroup.schedule,
+        'ScreenTimeManager' => FirstRunGroup.screenTime,
+        _ => null,
+      };
+
   Widget _squareCard(Object data) {
-    return AspectRatio(
-      aspectRatio: 1,
+    return SizedBox(
+      height: tileHeight,
+      child: _cardWidget(data, compact: true),
+    );
+  }
+
+  /// A card alone on its row: the full width, as a band of the floor's
+  /// height, like a single app (L44: at the height of a row it was a slab,
+  /// two thirds empty, that took as much room as two apps).
+  ///
+  /// The width is forced because a centring parent would otherwise shrink the
+  /// card to its content and float it in the middle.
+  Widget _loneCard(Object data) {
+    return SizedBox(
+      width: double.infinity,
+      height: _HomeScreenState._minTileHeight,
       child: _cardWidget(data, compact: true),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (cards.length == 1 && blackoutCard != null) {
-      return Row(
-        children: [
-          Expanded(child: _squareCard(cards.first)),
-          const SizedBox(width: 14),
-          Expanded(child: blackoutCard!),
-        ],
-      );
-    }
-
-    if (cards.length == 1) {
-      return _cardWidget(cards.first, compact: false);
-    }
+    // One app alone is a band, not a slab: the height it would have left
+    // empty goes to Blackout.
+    if (cards.length == 1) return _loneCard(cards.first);
 
     if (cards.length == 2) {
       return Row(
@@ -2041,12 +1818,7 @@ class _PrimaryAppsGrid extends StatelessWidget {
 
     Widget buildRow(List<Object> row) {
       if (row.isEmpty) return const SizedBox.shrink();
-      if (row.length == 1) {
-        return SizedBox(
-          height: (MediaQuery.sizeOf(context).width - 40 - 14) / 2,
-          child: _cardWidget(row.first, compact: false),
-        );
-      }
+      if (row.length == 1) return _loneCard(row.first);
       return Row(
         children: [
           Expanded(child: _squareCard(row[0])),
@@ -2088,8 +1860,6 @@ class _PrimaryAppCard extends StatelessWidget {
         return AppColors.chartD.withValues(alpha: 0.22);
       case 'shortcut_blackout':
         return AppColors.edgeGlowSoft.withValues(alpha: 0.22);
-      case 'shortcut_quick_focus':
-        return AppColors.focusPrimary.withValues(alpha: 0.18);
       case 'shortcut_controlled_pause':
         return AppColors.edgeGlowSoft.withValues(alpha: 0.16);
       case 'shortcut_block_now':
@@ -2102,8 +1872,6 @@ class _PrimaryAppCard extends StatelessWidget {
         return AppColors.warning.withValues(alpha: 0.18);
       case 'leaderboard':
         return AppColors.chartC.withValues(alpha: 0.18);
-      case 'focus':
-        return AppColors.focusPrimary.withValues(alpha: 0.18);
       case 'family_time':
         return AppColors.chartB.withValues(alpha: 0.18);
       case 'block_apps':
@@ -2119,10 +1887,20 @@ class _PrimaryAppCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isFr = context
+        .watch<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
     final glowColor = _moduleGlow(data.moduleId);
     if (data.isPlaceholder) {
       final placeholder = GlassCard(
-        padding: EdgeInsets.all(compact ? 8 : 10),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          compact ? 8 : 10,
+          10,
+          compact ? 8 : 10,
+        ),
         borderRadius: 24,
         level: GlassCardLevel.subtle,
         showEdgeGlow: false,
@@ -2154,7 +1932,7 @@ class _PrimaryAppCard extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                'Ajouter',
+                isFr ? 'Ajouter' : 'Add',
                 style: AppTypography.footnote.copyWith(
                   color: AppColors.tertiaryLabel.withValues(alpha: 0.75),
                   fontWeight: FontWeight.w700,
@@ -2165,7 +1943,7 @@ class _PrimaryAppCard extends StatelessWidget {
         ),
       );
 
-      return _InteractiveLift(
+      return InteractiveLift(
         onTap: data.onTap,
         borderRadius: 24,
         hoverScale: 1.017,
@@ -2197,7 +1975,13 @@ class _PrimaryAppCard extends StatelessWidget {
     }
 
     final base = GlassCard(
-      padding: EdgeInsets.all(compact ? 10 : 12),
+      // The name starts 16 in, as the text of the other cards does (L42).
+      padding: EdgeInsets.fromLTRB(
+        16,
+        compact ? 10 : 12,
+        10,
+        compact ? 10 : 12,
+      ),
       borderRadius: 24,
       level: data.active ? GlassCardLevel.elevated : GlassCardLevel.subtle,
       showEdgeGlow: false,
@@ -2252,7 +2036,9 @@ class _PrimaryAppCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(12),
                           color: AppColors.background.withValues(alpha: 0.38),
                           border: Border.all(
-                            color: AppColors.glassBorder.withValues(alpha: 0.28),
+                            color: AppColors.glassBorder.withValues(
+                              alpha: 0.28,
+                            ),
                             width: 0.4,
                           ),
                         ),
@@ -2271,16 +2057,25 @@ class _PrimaryAppCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Expanded(
-                  child: Text(
-                    data.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.mono.copyWith(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: data.active
-                          ? AppColors.label
-                          : AppColors.tertiaryLabel,
+                  // On the narrowest tiles a long name ("Temps d'écran" on an
+                  // SE) shrinks a little rather than losing its end, and keeps
+                  // 16 pt from the right edge as from the left.
+                  child: Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text(
+                        data.title,
+                        maxLines: 1,
+                        style: AppTypography.mono.copyWith(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: data.active
+                              ? AppColors.label
+                              : AppColors.tertiaryLabel,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2325,735 +2120,4 @@ class _PrimaryAppCard extends StatelessWidget {
 
     return GestureDetector(onTap: data.onTap, child: base);
   }
-}
-
-class _BlackoutGridCard extends StatelessWidget {
-  final String title;
-  final String statusLabel;
-  final VoidCallback onOpenCeoMode;
-
-  const _BlackoutGridCard({
-    required this.title,
-    required this.statusLabel,
-    required this.onOpenCeoMode,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return AspectRatio(
-      aspectRatio: 1,
-      child: GestureDetector(
-        onTap: onOpenCeoMode,
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: AppColors.white.withValues(alpha: 0.86),
-              width: 1.35,
-            ),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                AppColors.backgroundLight.withValues(alpha: 0.45),
-                AppColors.background.withValues(alpha: 0.72),
-              ],
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 58,
-                height: 58,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: AppColors.white.withValues(alpha: 0.95),
-                    width: 1.8,
-                  ),
-                ),
-                child: Center(
-                  child: Container(
-                    width: 18,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: AppColors.secondaryLabel.withValues(alpha: 0.62),
-                        width: 1.55,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const Spacer(),
-              Text(
-                title,
-                maxLines: 2,
-                overflow: TextOverflow.visible,
-                style: AppTypography.mono.copyWith(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w900,
-                  color: AppColors.secondaryLabel,
-                  height: 1.05,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                statusLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.overline.copyWith(
-                  fontSize: 9,
-                  color: AppColors.secondaryLabel,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CeoModeCard extends StatelessWidget {
-  final String statusLabel;
-  final String title;
-  final String maxFocusLabel;
-  final String sessionPrefix;
-  final String exitPrefix;
-  final VoidCallback onOpenCeoMode;
-
-  const _CeoModeCard({
-    required this.statusLabel,
-    required this.title,
-    required this.maxFocusLabel,
-    required this.sessionPrefix,
-    required this.exitPrefix,
-    required this.onOpenCeoMode,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onOpenCeoMode,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(26),
-          border: Border.all(
-            color: AppColors.border.withValues(alpha: 0.32),
-            width: 0.4,
-          ),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              AppColors.cardRaised.withValues(alpha: 0.82),
-              AppColors.cardBase.withValues(alpha: 0.88),
-            ],
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: AppColors.white.withValues(alpha: 0.22),
-                  width: 1.0,
-                ),
-              ),
-              child: Center(
-                child: Container(
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: AppColors.secondaryLabel.withValues(alpha: 0.50),
-                      width: 1.5,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.largeTitle.copyWith(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      height: 1.0,
-                      color: AppColors.label,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: AppColors.white.withValues(alpha: 0.35),
-                        width: 0.8,
-                      ),
-                      color: AppColors.surface.withValues(alpha: 0.18),
-                    ),
-                    child: Text(
-                      maxFocusLabel,
-                      style: AppTypography.overline.copyWith(
-                        fontSize: 11,
-                        letterSpacing: 2.0,
-                        color: AppColors.secondaryLabel,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            Icon(
-              CupertinoIcons.chevron_right,
-              size: 18,
-              color: AppColors.secondaryLabel.withValues(alpha: 0.76),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SecondaryMenuSheet extends StatefulWidget {
-  final Set<String> initialActiveApps;
-  final Set<String> initialEnabledShortcuts;
-  final Future<bool> Function(String moduleId, bool enabled) onToggleModule;
-  final Future<bool> Function(String shortcutId, bool enabled) onToggleShortcut;
-  final VoidCallback onCustomizeControlCenter;
-  final VoidCallback onOpenWidgetConfiguration;
-  final VoidCallback onOpenProfileAndSettings;
-  final VoidCallback onOpenAdvancedStats;
-  final VoidCallback onOpenUpgrade;
-  final bool showAdvancedStats;
-
-  const _SecondaryMenuSheet({
-    required this.initialActiveApps,
-    required this.initialEnabledShortcuts,
-    required this.onToggleModule,
-    required this.onToggleShortcut,
-    required this.onCustomizeControlCenter,
-    required this.onOpenWidgetConfiguration,
-    required this.onOpenProfileAndSettings,
-    required this.onOpenAdvancedStats,
-    required this.onOpenUpgrade,
-    required this.showAdvancedStats,
-  });
-
-  @override
-  State<_SecondaryMenuSheet> createState() => _SecondaryMenuSheetState();
-}
-
-class _SecondaryMenuSheetState extends State<_SecondaryMenuSheet> {
-  static const int _maxVisibleHomeItems = 4;
-  static const Set<String> _validPrimaryApps = {
-    'Pareto',
-    'Habits',
-    'Calendar',
-    'ScreenTimeManager',
-  };
-  late Set<String> _active;
-  late Set<String> _shortcuts;
-  final Set<String> _saving = <String>{};
-
-  static const List<_ModuleToggleOption> _moduleOptions = [
-    _ModuleToggleOption(
-      moduleId: 'Pareto',
-      titleKey: 'tasks',
-      icon: CupertinoIcons.check_mark_circled,
-    ),
-    _ModuleToggleOption(
-      moduleId: 'Habits',
-      titleKey: 'habits',
-      icon: CupertinoIcons.checkmark_circle,
-    ),
-    _ModuleToggleOption(
-      moduleId: 'Calendar',
-      titleKey: 'calendar',
-      icon: CupertinoIcons.calendar,
-    ),
-    _ModuleToggleOption(
-      moduleId: 'ScreenTimeManager',
-      titleKey: 'screen_time_manager',
-      icon: CupertinoIcons.shield,
-    ),
-  ];
-  static const List<_ModuleToggleOption> _shortcutOptions = [
-    _ModuleToggleOption(
-      moduleId: 'rank',
-      titleKey: 'rank',
-      icon: CupertinoIcons.star_fill,
-    ),
-    _ModuleToggleOption(
-      moduleId: 'focus',
-      titleKey: 'focus_mode',
-      icon: CupertinoIcons.bolt_fill,
-    ),
-    _ModuleToggleOption(
-      moduleId: 'block_apps',
-      titleKey: 'block_apps_sites',
-      icon: CupertinoIcons.nosign,
-    ),
-    _ModuleToggleOption(
-      moduleId: 'streak',
-      titleKey: 'streak',
-      icon: CupertinoIcons.flame_fill,
-    ),
-    _ModuleToggleOption(
-      moduleId: 'notes',
-      titleKey: 'notes',
-      icon: CupertinoIcons.doc_text_fill,
-    ),
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _active = widget.initialActiveApps
-        .where(_validPrimaryApps.contains)
-        .toSet();
-    _shortcuts = _normalizeLocalShortcuts(widget.initialEnabledShortcuts);
-  }
-
-  Set<String> _normalizeLocalShortcuts(Set<String> source) {
-    final orderedIds = _shortcutOptions
-        .map((option) => option.moduleId)
-        .where(source.contains)
-        .toList();
-    final remainingSlots = (_maxVisibleHomeItems - _active.length)
-        .clamp(0, orderedIds.length);
-    return orderedIds.take(remainingSlots).toSet();
-  }
-
-  Future<void> _onToggle(_ModuleToggleOption option, bool value) async {
-    final previous = Set<String>.from(_active);
-    final previousShortcuts = Set<String>.from(_shortcuts);
-    setState(() {
-      if (value) {
-        _active.add(option.moduleId);
-      } else {
-        _active.remove(option.moduleId);
-      }
-      _shortcuts = _normalizeLocalShortcuts(_shortcuts);
-      _saving.add(option.moduleId);
-    });
-
-    final success = await widget.onToggleModule(option.moduleId, value);
-    if (!mounted) return;
-
-    setState(() {
-      if (!success) {
-        _active = previous;
-        _shortcuts = previousShortcuts;
-      } else {
-        _shortcuts = _normalizeLocalShortcuts(_shortcuts);
-      }
-      _saving.remove(option.moduleId);
-    });
-  }
-
-  Future<void> _onToggleShortcut(_ModuleToggleOption option, bool value) async {
-    final previous = Set<String>.from(_shortcuts);
-    setState(() {
-      if (value) {
-        _shortcuts.add(option.moduleId);
-      } else {
-        _shortcuts.remove(option.moduleId);
-      }
-      _saving.add(option.moduleId);
-    });
-
-    final success = await widget.onToggleShortcut(option.moduleId, value);
-    if (!mounted) return;
-    setState(() {
-      if (!success) {
-        _shortcuts = previous;
-      } else {
-        _shortcuts = _normalizeLocalShortcuts(_shortcuts);
-      }
-      _saving.remove(option.moduleId);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final language = context.watch<LanguageProvider>();
-    final screen = MediaQuery.of(context).size;
-    final panelWidth = (screen.width * 0.81).clamp(286.0, 352.0);
-    return SizedBox(
-      width: panelWidth,
-      height: screen.height,
-      child: Container(
-        decoration: BoxDecoration(
-          color: AppColors.background.withValues(alpha: 0.985),
-          borderRadius: const BorderRadius.horizontal(
-            right: Radius.circular(24),
-          ),
-          border: Border(
-            right: BorderSide(
-              color: AppColors.glassBorder.withValues(alpha: 0.5),
-              width: 0.55,
-            ),
-          ),
-        ),
-        child: SafeArea(
-          top: true,
-          child: Stack(
-            children: [
-              // Scrollable content : 3 actions + modules + shortcuts (passes under sticky title)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: ListView(
-                  padding: const EdgeInsets.only(top: 96, bottom: 28),
-                  children: [
-                    _SheetActionButton(
-                      label: 'Profile & Settings',
-                      icon: CupertinoIcons.person_fill,
-                      onTap: widget.onOpenProfileAndSettings,
-                    ),
-                    const SizedBox(height: 10),
-                    _SheetActionButton(
-                      label: 'Widget Configuration',
-                      icon: CupertinoIcons.square_grid_2x2_fill,
-                      onTap: widget.onOpenWidgetConfiguration,
-                    ),
-                    const SizedBox(height: 10),
-                    _SheetActionButton(
-                      label: 'Upgrade',
-                      icon: CupertinoIcons.arrow_up_circle_fill,
-                      onTap: widget.onOpenUpgrade,
-                    ),
-                    const SizedBox(height: 22),
-                    Text(
-                      'System Modules',
-                      style: AppTypography.subhead.copyWith(
-                        fontSize: 13,
-                        color: AppColors.tertiaryLabel.withValues(alpha: 0.85),
-                        fontWeight: FontWeight.w500,
-                        letterSpacing: 0.2,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    ..._moduleOptions.map((option) {
-                      final enabled = _active.contains(option.moduleId);
-                      final saving = _saving.contains(option.moduleId);
-                      final capReached =
-                          _active.length + _shortcuts.length >=
-                              _maxVisibleHomeItems;
-                      final locked = !enabled && capReached;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: _ModuleToggleCard(
-                          option: option,
-                          enabled: enabled,
-                          saving: saving,
-                          locked: locked,
-                          onChanged: (value) => _onToggle(option, value),
-                        ),
-                      );
-                    }),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Shortcuts',
-                      style: AppTypography.subhead.copyWith(
-                        fontSize: 13,
-                        color: AppColors.tertiaryLabel.withValues(alpha: 0.85),
-                        fontWeight: FontWeight.w500,
-                        letterSpacing: 0.2,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    ..._shortcutOptions.map((option) {
-                      final enabled = _shortcuts.contains(option.moduleId);
-                      final saving = _saving.contains(option.moduleId);
-                      final capReached =
-                          _active.length + _shortcuts.length >=
-                              _maxVisibleHomeItems;
-                      final locked = !enabled && capReached;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: _ModuleToggleCard(
-                          option: option,
-                          enabled: enabled,
-                          saving: saving,
-                          locked: locked,
-                          onChanged: (value) =>
-                              _onToggleShortcut(option, value),
-                        ),
-                      );
-                    }),
-                  ],
-                ),
-              ),
-              // Sticky overlay : ONLY title + close X, with BackdropFilter blur
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 24, 20, 14),
-                      child: Row(
-                        children: [
-                          Text(
-                            'WakeApp',
-                            style: AppTypography.largeTitle.copyWith(
-                              fontSize: 36,
-                              height: 1,
-                              letterSpacing: -0.6,
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.label,
-                            ),
-                          ),
-                          const Spacer(),
-                          GestureDetector(
-                            onTap: () => Navigator.of(context).pop(),
-                            child: Container(
-                              width: 54,
-                              height: 54,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(16),
-                                color: AppColors.backgroundLight.withValues(
-                                  alpha: 0.34,
-                                ),
-                                border: Border.all(
-                                  color: AppColors.glassBorder.withValues(
-                                    alpha: 0.68,
-                                  ),
-                                  width: 0.75,
-                                ),
-                              ),
-                              child: Icon(
-                                CupertinoIcons.xmark,
-                                size: 22,
-                                color: AppColors.secondaryLabel,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SheetActionButton extends StatelessWidget {
-  final String label;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _SheetActionButton({
-    required this.label,
-    required this.icon,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: GlassCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        borderRadius: 18,
-        border: Border.all(
-          color: AppColors.glassBorder.withValues(alpha: 0.30),
-          width: 0.5,
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color: AppColors.backgroundLight.withValues(alpha: 0.55),
-                border: Border.all(
-                  color: AppColors.glassBorder.withValues(alpha: 0.30),
-                  width: 0.5,
-                ),
-              ),
-              child: Icon(
-                icon,
-                size: 18,
-                color: AppColors.secondaryLabel,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                label,
-                style: AppTypography.callout.copyWith(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.label,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Icon(
-              CupertinoIcons.chevron_right,
-              size: 16,
-              color: AppColors.tertiaryLabel.withValues(alpha: 0.85),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ModuleToggleCard extends StatelessWidget {
-  final _ModuleToggleOption option;
-  final bool enabled;
-  final bool saving;
-  final bool locked;
-  final ValueChanged<bool> onChanged;
-
-  const _ModuleToggleCard({
-    required this.option,
-    required this.enabled,
-    required this.saving,
-    required this.onChanged,
-    this.locked = false,
-  });
-
-  static const Map<String, String> _displayLabels = {
-    'Pareto': 'Tasks',
-    'Habits': 'Habits',
-    'Calendar': 'Calendar',
-    'ScreenTimeManager': 'Screen Time Manager',
-    'rank': 'Rank',
-    'focus': 'Focus Mode',
-    'block_apps': 'Block Apps And Sites',
-    'streak': 'Streak',
-    'notes': 'Notes',
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    final language = context.watch<LanguageProvider>();
-    final displayLabel =
-        _displayLabels[option.moduleId] ?? language.t(option.titleKey);
-    return Opacity(
-      opacity: locked ? 0.4 : 1,
-      child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: (saving || locked) ? null : () => onChanged(!enabled),
-      child: GlassCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        borderRadius: 18,
-        border: Border.all(
-          color: AppColors.glassBorder.withValues(alpha: 0.30),
-          width: 0.5,
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color: AppColors.backgroundLight.withValues(alpha: 0.55),
-                border: Border.all(
-                  color: AppColors.glassBorder.withValues(alpha: 0.30),
-                  width: 0.5,
-                ),
-              ),
-              child: Icon(
-                option.icon,
-                size: 18,
-                color: AppColors.secondaryLabel,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                displayLabel,
-                style: AppTypography.callout.copyWith(
-                  fontSize: 15,
-                  color: AppColors.label,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            if (saving)
-              CupertinoActivityIndicator(color: AppColors.accent)
-            else
-              Transform.scale(
-                scale: 0.85,
-                child: CupertinoSwitch(
-                  value: enabled,
-                  onChanged: locked ? null : onChanged,
-                  activeTrackColor: CupertinoColors.systemGrey3,
-                ),
-              ),
-          ],
-        ),
-      ),
-      ),
-    );
-  }
-}
-
-class _ModuleToggleOption {
-  final String moduleId;
-  final String titleKey;
-  final IconData icon;
-
-  const _ModuleToggleOption({
-    required this.moduleId,
-    required this.titleKey,
-    required this.icon,
-  });
-}
-
-// Recovered class _ShortcutCardData @ 2026-03-14T12:04:18.221Z
-class _ShortcutCardData {
-  final String shortcutId;
-  final String title;
-  final IconData icon;
-  final VoidCallback onTap;
-  final bool active;
-
-  const _ShortcutCardData({
-    required this.shortcutId,
-    required this.title,
-    required this.icon,
-    required this.onTap,
-    this.active = true,
-  });
 }

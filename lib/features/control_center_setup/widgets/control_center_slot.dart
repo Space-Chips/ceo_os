@@ -1,8 +1,10 @@
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
+import 'package:provider/provider.dart';
 
 import '../../../components/glass_card.dart';
+import '../../../core/providers/language_provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../control_center_setup_models.dart';
@@ -27,9 +29,17 @@ class ControlCenterSlot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isFr = context
+        .watch<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
     final p = appearProgress.clamp(0.0, 1.0);
-    final scale = lerpDouble(0.92, 1, Curves.easeOutCubic.transform(p))!;
-    final opacity = Curves.easeOutCubic.transform(p);
+    // A real zoom: starts far away and grows the whole way in, without the
+    // overshoot that turns the arrival into a pop.
+    final scale = lerpDouble(0.08, 1, Curves.easeOutCubic.transform(p))!;
+    // Fades in early so the growth itself is what you watch.
+    final opacity = Curves.easeOutCubic.transform((p * 2.6).clamp(0.0, 1.0));
 
     final base = GlassCard(
       level: GlassCardLevel.elevated,
@@ -37,10 +47,7 @@ class ControlCenterSlot extends StatelessWidget {
       borderRadius: 18,
       showEdgeGlow: true,
       glowColor: AppColors.edgeGlowSoft,
-      gradientColors: [
-        AppColors.cardBackgroundStrong,
-        AppColors.cardBase,
-      ],
+      gradientColors: [AppColors.cardBackgroundStrong, AppColors.cardBase],
       border: Border.all(
         color: AppColors.white.withValues(alpha: 0.08),
         width: 0.9,
@@ -79,7 +86,7 @@ class ControlCenterSlot extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Ajouter',
+                        isFr ? 'Ajouter' : 'Add',
                         style: AppTypography.caption1.copyWith(
                           color: AppColors.tertiaryLabel.withValues(alpha: 0.7),
                           fontWeight: FontWeight.w600,
@@ -108,7 +115,7 @@ class ControlCenterSlot extends StatelessWidget {
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        item!.title,
+                        item!.localizedTitle(context.watch<LanguageProvider>()),
                         textAlign: TextAlign.center,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,

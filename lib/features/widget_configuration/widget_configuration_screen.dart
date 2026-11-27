@@ -5,13 +5,16 @@ import 'package:home_widget/home_widget.dart';
 import 'package:provider/provider.dart';
 
 import '../../components/components.dart';
+import '../../components/skeleton.dart';
+import '../../core/services/offline_cache.dart';
+import '../../core/access/entitlement_controller.dart';
+import '../../core/access/paid_feature.dart';
+import '../../core/access/paywall_launcher.dart';
 import '../../core/providers/ceo_mode_provider.dart';
-import '../../core/providers/focus_provider.dart';
 import '../../core/providers/habit_provider.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/task_provider.dart';
 import '../../core/providers/theme_provider.dart';
-import '../../core/repositories/premium_repository.dart';
 import '../../core/services/home_widget_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
@@ -26,14 +29,15 @@ class WidgetConfigurationScreen extends StatefulWidget {
 }
 
 class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
-  final PremiumRepository _premiumRepository = PremiumRepository();
+  /// The track of a [CupertinoSwitch].
+  static const double _switchWidth = 51;
+  static const double _switchHeight = 31;
 
   bool _loading = true;
   bool _saving = false;
   bool _enabledTodo = false;
   bool _enabledDashboard = false;
   bool _enabledHabitsToday = false;
-  bool _enabledFocus = false;
   bool _enabledBlackout = false;
   CeoWidgetMode? _defaultMode;
 
@@ -42,44 +46,59 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
   @override
   void initState() {
     super.initState();
+    // The choices as this screen last saw them are on its first frame (L39);
+    // never seen, they are the widgets' own defaults, which is what an
+    // untouched widget holds. The read below only brings them up to date.
+    final held = OfflineCache.peekMap(_mirrorKey) ?? const {};
+    _defaultMode = CeoWidgetModeParsing.tryParse(held['default_mode'] as String?);
+    _enabledTodo = held['todo'] == true;
+    _enabledDashboard = held['dashboard'] == true;
+    _enabledHabitsToday = held['habits_today'] == true;
+    _enabledBlackout = held['blackout'] == true;
+    _loading = false;
     _load();
   }
+
+  /// The choices are kept by the widgets themselves, behind a native call. This
+  /// copy in the app's own memory is what the screen opens on.
+  static const String _mirrorKey = 'widget_config_v1';
+
+  Future<void> _keepMirror() => OfflineCache.writeMap(_mirrorKey, {
+    'default_mode': _defaultMode?.name,
+    'todo': _enabledTodo,
+    'dashboard': _enabledDashboard,
+    'habits_today': _enabledHabitsToday,
+    'blackout': _enabledBlackout,
+  });
 
   Future<void> _setEnabled({
     bool? todo,
     bool? dashboard,
     bool? habitsToday,
-    bool? focus,
     bool? blackout,
     bool? habits,
   }) async {
     if (_saving) return;
-    final enablesPremiumWidget =
+    // The Blackout widget is free; the others belong to the God home.
+    final enablesGodWidget =
+        todo == true ||
         dashboard == true ||
         habitsToday == true ||
-        focus == true ||
-        blackout == true ||
         habits == true;
-    if (enablesPremiumWidget) {
-      final premiumCheck = await _premiumRepository.canConfigureHomeWidgets();
-      final hasPremiumAccess = premiumCheck.allowed;
-      if (!hasPremiumAccess) {
-        if (!mounted) return;
-        await showPremiumGateDialog(context, premiumCheck);
-        return;
-      }
+    if (enablesGodWidget &&
+        !context.read<EntitlementController>().can(PaidFeature.godHomeWidgets)) {
+      await showPaywall(context, feature: PaidFeature.godHomeWidgets);
+      return;
     }
     final tasks = context.read<TaskProvider>();
     final habitsProvider = context.read<HabitProvider>();
     final language = context.read<LanguageProvider>();
     final ceoMode = context.read<CeoModeProvider>();
-    final focusProvider = context.read<FocusProvider>();
     setState(() {
       _saving = true;
       if (todo != null) _enabledTodo = todo;
       if (dashboard != null) _enabledDashboard = dashboard;
       if (habitsToday != null) _enabledHabitsToday = habitsToday;
-      if (focus != null) _enabledFocus = focus;
       if (blackout != null) _enabledBlackout = blackout;
     });
     try {
@@ -99,11 +118,6 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
             CeoHomeWidgetService.keyEnabledHabitsToday,
             habitsToday,
           ),
-        if (focus != null)
-          HomeWidget.saveWidgetData<bool>(
-            CeoHomeWidgetService.keyEnabledFocus,
-            focus,
-          ),
         if (blackout != null)
           HomeWidget.saveWidgetData<bool>(
             CeoHomeWidgetService.keyEnabledBlackout,
@@ -115,16 +129,16 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
         tasks: tasks,
         habits: habitsProvider,
         language: language,
+        godUnlocked: _godUnlocked,
         ceoMode: ceoMode,
-        focus: focusProvider,
       );
     } finally {
       if (mounted) setState(() => _saving = false);
+      await _keepMirror();
     }
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
     await CeoHomeWidgetService.ensureInitialized();
     final rawDefault = await HomeWidget.getWidgetData<String>(
       CeoHomeWidgetService.keyDefaultMode,
@@ -142,10 +156,6 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
       CeoHomeWidgetService.keyEnabledHabitsToday,
       defaultValue: false,
     );
-    final enabledFocus = await HomeWidget.getWidgetData<bool>(
-      CeoHomeWidgetService.keyEnabledFocus,
-      defaultValue: false,
-    );
     final enabledBlackout = await HomeWidget.getWidgetData<bool>(
       CeoHomeWidgetService.keyEnabledBlackout,
       defaultValue: false,
@@ -155,19 +165,23 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
       _enabledTodo = enabledTodo ?? false;
       _enabledDashboard = enabledDashboard ?? false;
       _enabledHabitsToday = enabledHabits ?? false;
-      _enabledFocus = enabledFocus ?? false;
       _enabledBlackout = enabledBlackout ?? false;
       _loading = false;
     });
+    await _keepMirror();
   }
 
   Future<void> _setDefaultMode(CeoWidgetMode? mode) async {
     if (_saving) return;
+    // Every mode but "none" is a God widget: choosing one outside God is the paywall.
+    if (mode != null && !_godUnlocked) {
+      await showPaywall(context, feature: PaidFeature.godHomeWidgets);
+      return;
+    }
     final tasks = context.read<TaskProvider>();
     final habits = context.read<HabitProvider>();
     final language = context.read<LanguageProvider>();
     final ceoMode = context.read<CeoModeProvider>();
-    final focusProvider = context.read<FocusProvider>();
     setState(() {
       _saving = true;
       _defaultMode = mode;
@@ -182,11 +196,12 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
         tasks: tasks,
         habits: habits,
         language: language,
+        godUnlocked: _godUnlocked,
         ceoMode: ceoMode,
-        focus: focusProvider,
       );
     } finally {
       if (mounted) setState(() => _saving = false);
+      await _keepMirror();
     }
   }
 
@@ -196,7 +211,6 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
     final habits = context.read<HabitProvider>();
     final language = context.read<LanguageProvider>();
     final ceoMode = context.read<CeoModeProvider>();
-    final focusProvider = context.read<FocusProvider>();
     setState(() => _saving = true);
     try {
       await _ensureWidgetDataLoaded(tasks: tasks, habits: habits);
@@ -204,18 +218,25 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
         tasks: tasks,
         habits: habits,
         language: language,
+        godUnlocked: _godUnlocked,
         ceoMode: ceoMode,
-        focus: focusProvider,
       );
     } finally {
       if (mounted) setState(() => _saving = false);
+      await _keepMirror();
     }
   }
+
+  /// Whether the God widgets render their content. Outside God they show the
+  /// lock instead, and the God modules are not read for them.
+  bool get _godUnlocked =>
+      context.read<EntitlementController>().can(PaidFeature.godHomeWidgets);
 
   Future<void> _ensureWidgetDataLoaded({
     required TaskProvider tasks,
     required HabitProvider habits,
   }) async {
+    if (!_godUnlocked) return;
     await Future.wait([
       tasks.loadTasksWithCompleted(includeCompleted: true),
       tasks.loadEvents(),
@@ -237,117 +258,109 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
       backgroundColor: AppColors.background,
       child: AmbientBackdrop(
         child: SafeArea(
-          child: _loading
-              ? Center(
-                  child: CupertinoActivityIndicator(
-                    color: AppColors.primaryOrange,
-                  ),
-                )
-              : Column(
-                  children: [
-                    _topBar(),
-                    Expanded(
-                      child: ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                        children: [
-                          const SizedBox(height: 6),
-                          _sectionTitle(_t('widget_configuration_widgets')),
-                          const SizedBox(height: 12),
-                          _widgetToggleCard(
-                            label: _t('widget_mode_todo'),
-                            icon: CupertinoIcons.check_mark_circled_solid,
-                            value: _enabledTodo,
-                            onChanged: (value) => _setEnabled(todo: value),
-                          ),
-                          const SizedBox(height: 10),
-                          _widgetToggleCard(
-                            label: _t('widget_mode_dashboard'),
-                            icon: CupertinoIcons.rectangle_3_offgrid_fill,
-                            value: _enabledDashboard,
-                            onChanged: (value) => _setEnabled(dashboard: value),
-                          ),
-                          const SizedBox(height: 10),
-                          _widgetToggleCard(
-                            label: _t('widget_mode_habits_today'),
-                            icon: CupertinoIcons.flame_fill,
-                            value: _enabledHabitsToday,
-                            onChanged: (value) =>
-                                _setEnabled(habitsToday: value),
-                          ),
-                          const SizedBox(height: 10),
-                          _widgetToggleCard(
-                            label: _t('widget_mode_focus'),
-                            icon: CupertinoIcons.timer,
-                            value: _enabledFocus,
-                            onChanged: (value) => _setEnabled(focus: value),
-                          ),
-                          const SizedBox(height: 10),
-                          _widgetToggleCard(
-                            label: _t('widget_mode_blackout'),
-                            icon: CupertinoIcons.moon_stars_fill,
-                            value: _enabledBlackout,
-                            onChanged: (value) => _setEnabled(blackout: value),
-                          ),
-                          const SizedBox(height: 22),
-                          if (Platform.isAndroid) ...[
-                            _sectionTitle(_t('widget_configuration_default')),
-                            const SizedBox(height: 12),
-                            _defaultModeCard(
-                              mode: null,
-                              label: _t('widget_default_none'),
-                              icon: CupertinoIcons.xmark_circle_fill,
-                            ),
-                            const SizedBox(height: 10),
-                            _defaultModeCard(
-                              mode: CeoWidgetMode.todo,
-                              label: _t('widget_mode_todo'),
-                              icon: CupertinoIcons.check_mark_circled_solid,
-                            ),
-                            const SizedBox(height: 10),
-                            _defaultModeCard(
-                              mode: CeoWidgetMode.dashboard,
-                              label: _t('widget_mode_dashboard'),
-                              icon: CupertinoIcons.rectangle_3_offgrid_fill,
-                            ),
-                            const SizedBox(height: 10),
-                            _defaultModeCard(
-                              mode: CeoWidgetMode.habits,
-                              label: _t('widget_mode_habits'),
-                              icon: CupertinoIcons.flame_fill,
-                            ),
-                            const SizedBox(height: 22),
-                          ],
-                          _sectionTitle(_t('widget_configuration_actions')),
-                          const SizedBox(height: 12),
-                          _actionButton(
-                            label: _t('widget_configuration_refresh'),
-                            icon: CupertinoIcons.arrow_2_circlepath,
-                            onTap: _renderNow,
-                          ),
-                          if (Platform.isAndroid) ...[
-                            const SizedBox(height: 10),
-                            _actionButton(
-                              label: _t('widget_configuration_add_android'),
-                              icon: CupertinoIcons.add_circled_solid,
-                              onTap: _pinAndroidWidget,
-                            ),
-                          ],
-                          const SizedBox(height: 20),
-                          Text(
-                            _t('widget_configuration_hint'),
-                            style: AppTypography.subhead.copyWith(
-                              fontSize: 13,
-                              height: 1.4,
-                              color: AppColors.secondaryLabel.withValues(
-                                alpha: 0.62,
-                              ),
-                            ),
-                          ),
-                        ],
+          child: Column(
+            children: [
+              _topBar(),
+              Expanded(
+                // Everything on this page is known before the stored
+                // choices are read, except the switches and the default
+                // mode: those are bones until then.
+                child: Skeleton(
+                  active: _loading,
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                    children: [
+                      const SizedBox(height: 6),
+                      _sectionTitle(_t('widget_configuration_widgets')),
+                      const SizedBox(height: 12),
+                      _widgetToggleCard(
+                        label: _t('widget_mode_todo'),
+                        icon: CupertinoIcons.check_mark_circled_solid,
+                        value: _enabledTodo,
+                        onChanged: (value) => _setEnabled(todo: value),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 10),
+                      _widgetToggleCard(
+                        label: _t('widget_mode_dashboard'),
+                        icon: CupertinoIcons.rectangle_3_offgrid_fill,
+                        value: _enabledDashboard,
+                        onChanged: (value) => _setEnabled(dashboard: value),
+                      ),
+                      const SizedBox(height: 10),
+                      _widgetToggleCard(
+                        label: _t('widget_mode_habits_today'),
+                        icon: CupertinoIcons.flame_fill,
+                        value: _enabledHabitsToday,
+                        onChanged: (value) => _setEnabled(habitsToday: value),
+                      ),
+                      const SizedBox(height: 10),
+                      _widgetToggleCard(
+                        label: _t('widget_mode_blackout'),
+                        icon: CupertinoIcons.moon_stars_fill,
+                        value: _enabledBlackout,
+                        onChanged: (value) => _setEnabled(blackout: value),
+                      ),
+                      const SizedBox(height: 22),
+                      if (Platform.isAndroid) ...[
+                        _sectionTitle(_t('widget_configuration_default')),
+                        const SizedBox(height: 12),
+                        _defaultModeCard(
+                          mode: null,
+                          label: _t('widget_default_none'),
+                          icon: CupertinoIcons.xmark_circle_fill,
+                        ),
+                        const SizedBox(height: 10),
+                        _defaultModeCard(
+                          mode: CeoWidgetMode.todo,
+                          label: _t('widget_mode_todo'),
+                          icon: CupertinoIcons.check_mark_circled_solid,
+                        ),
+                        const SizedBox(height: 10),
+                        _defaultModeCard(
+                          mode: CeoWidgetMode.dashboard,
+                          label: _t('widget_mode_dashboard'),
+                          icon: CupertinoIcons.rectangle_3_offgrid_fill,
+                        ),
+                        const SizedBox(height: 10),
+                        _defaultModeCard(
+                          mode: CeoWidgetMode.habits,
+                          label: _t('widget_mode_habits'),
+                          icon: CupertinoIcons.flame_fill,
+                        ),
+                        const SizedBox(height: 22),
+                      ],
+                      _sectionTitle(_t('widget_configuration_actions')),
+                      const SizedBox(height: 12),
+                      _actionButton(
+                        label: _t('widget_configuration_refresh'),
+                        icon: CupertinoIcons.arrow_2_circlepath,
+                        onTap: _renderNow,
+                      ),
+                      if (Platform.isAndroid) ...[
+                        const SizedBox(height: 10),
+                        _actionButton(
+                          label: _t('widget_configuration_add_android'),
+                          icon: CupertinoIcons.add_circled_solid,
+                          onTap: _pinAndroidWidget,
+                        ),
+                      ],
+                      const SizedBox(height: 20),
+                      Text(
+                        _t('widget_configuration_hint'),
+                        style: AppTypography.subhead.copyWith(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: AppColors.secondaryLabel.withValues(
+                            alpha: 0.62,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -425,7 +438,7 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
   }) {
     final selected = _defaultMode == mode;
     return _WidgetPressable(
-      onTap: _saving ? null : () => _setDefaultMode(mode),
+      onTap: _saving || _loading ? null : () => _setDefaultMode(mode),
       pressedScale: 0.98,
       borderRadius: 18,
       child: Container(
@@ -475,15 +488,23 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
               ),
             ),
             const SizedBox(width: 12),
-            if (_saving && selected)
-              CupertinoActivityIndicator(color: AppColors.primaryOrange)
-            else
-              Icon(
-                selected
-                    ? CupertinoIcons.check_mark_circled_solid
-                    : CupertinoIcons.circle,
-                color: selected ? AppColors.accent : AppColors.tertiaryLabel,
+            BoneSwap(
+              pending: _loading,
+              bone: const SizedBox.square(
+                dimension: 24,
+                child: Center(child: Bone.circle(size: 21)),
               ),
+              child: _saving && selected
+                  ? CupertinoActivityIndicator(color: AppColors.primaryOrange)
+                  : Icon(
+                      selected
+                          ? CupertinoIcons.check_mark_circled_solid
+                          : CupertinoIcons.circle,
+                      color: selected
+                          ? AppColors.accent
+                          : AppColors.tertiaryLabel,
+                    ),
+            ),
           ],
         ),
       ),
@@ -538,10 +559,18 @@ class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
             ),
           ),
           const SizedBox(width: 12),
-          CupertinoSwitch(
-            value: value,
-            onChanged: _saving ? null : onChanged,
-            activeTrackColor: AppColors.accent,
+          BoneSwap(
+            pending: _loading,
+            bone: const Bone(
+              width: _switchWidth,
+              height: _switchHeight,
+              radius: _switchHeight / 2,
+            ),
+            child: CupertinoSwitch(
+              value: value,
+              onChanged: _saving ? null : onChanged,
+              activeTrackColor: AppColors.accent,
+            ),
           ),
         ],
       ),

@@ -45,7 +45,6 @@ object ClassicPauseScheduler {
             .edit()
             .putBoolean(pauseActiveKey, active)
             .apply()
-        AppBlockingService.setClassicPauseShieldActive(active)
     }
 
     private fun parsePeriod(raw: Map<String, Any?>): ClassicPausePeriod? {

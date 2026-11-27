@@ -8,21 +8,27 @@ import 'package:home_widget/home_widget.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:app_links/app_links.dart';
+import 'components/typing_narrator.dart';
+import 'core/services/offline_cache.dart';
 import 'core/config/supabase_config.dart';
+import 'features/auth/pending_signup_store.dart';
+import 'core/access/entitlement_controller.dart';
+import 'core/access/god_surfaces.dart';
 import 'core/providers/auth_provider.dart';
 import 'core/providers/connectivity_provider.dart';
 import 'core/services/sync_service.dart';
 import 'core/providers/theme_provider.dart';
 import 'core/providers/task_provider.dart';
 import 'core/providers/habit_provider.dart';
-import 'core/providers/focus_provider.dart';
 import 'core/providers/ceo_mode_provider.dart';
-import 'core/providers/launcher_provider.dart';
 import 'core/providers/language_provider.dart';
+import 'core/services/billing_service.dart';
 import 'features/setup/setup_flow_controller.dart';
 import 'features/screen_time_setup/screen_time_setup_controller.dart';
 import 'core/router/app_router.dart';
 import 'core/services/home_widget_service.dart';
+import 'core/notifications/notification_center.dart';
+import 'core/notifications/notification_router.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/theme_catalog.dart';
@@ -63,6 +69,14 @@ void main() async {
     url: SupabaseConfig.url,
     anonKey: SupabaseConfig.anonKey,
   );
+  // Awaited, unlike the rest: the router's very first redirect decides whether
+  // a cold launch lands on the welcome intro or back on a sign-up still
+  // waiting for its code, and it decides it synchronously.
+  await PendingSignupStore.hydrate();
+  // The device's copy of the account, in memory before the first frame: every
+  // screen opens on it at once and the network only brings it up to date (L39).
+  await OfflineCache.warmUp();
+  unawaited(NotificationCenter.instance.init());
   runApp(
     MultiProvider(
       providers: [
@@ -77,13 +91,54 @@ void main() async {
         ChangeNotifierProvider(create: (_) => AuthProvider()),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
         ChangeNotifierProvider(create: (_) => LanguageProvider()),
-        ChangeNotifierProvider(create: (_) => TaskProvider()),
-        ChangeNotifierProvider(create: (_) => HabitProvider()),
-        ChangeNotifierProvider(create: (_) => FocusProvider()),
-        ChangeNotifierProvider(create: (_) => CeoModeProvider()),
-        ChangeNotifierProvider(create: (_) => LauncherProvider()),
+        // The plan of the signed-in user, asked by every locked screen. Eager,
+        // so the plan is already being read (from the cache, then the server)
+        // before the first screen that depends on it is built.
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (context) {
+            final entitlements = EntitlementController();
+            BillingService().bindEntitlements(entitlements);
+            // The theme follows the plan: a Pro theme the plan no longer opens
+            // goes back to the default.
+            context.read<ThemeProvider>().followPlan(entitlements);
+            // Once, at start-up, and never awaited: the store's configuration
+            // and the trial-reminder registration happen in the background so
+            // no network call holds up the first screen. Idempotent by design.
+            unawaited(BillingService().initialize());
+            return entitlements;
+          },
+        ),
+        // Built eagerly because GodSurfaces follows the plan from the first
+        // launch and reads them then: a notification exists to reach someone
+        // who is *not* in the app, so its schedule cannot wait for a screen.
+        ChangeNotifierProvider(lazy: false, create: (_) => TaskProvider()),
+        ChangeNotifierProvider(lazy: false, create: (_) => HabitProvider()),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (context) => CeoModeProvider(
+            entitlements: context.read<EntitlementController>(),
+          ),
+        ),
+        // The God-only surfaces outside the screens (agenda, task and habit
+        // notifications, God widgets) switch with the plan. Built after the
+        // providers it reads.
+        Provider<GodSurfaces>(
+          lazy: false,
+          create: (context) => GodSurfaces(
+            entitlements: context.read<EntitlementController>(),
+            tasks: context.read<TaskProvider>(),
+            habits: context.read<HabitProvider>(),
+            language: context.read<LanguageProvider>(),
+            ceoMode: context.read<CeoModeProvider>(),
+          )..start(),
+          dispose: (_, surfaces) => surfaces.dispose(),
+        ),
         ChangeNotifierProvider(create: (_) => SetupFlowController()),
-        ChangeNotifierProvider(create: (_) => ScreenTimeSetupController()),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (_) => ScreenTimeSetupController()..initialize(),
+        ),
       ],
       child: const CeoOsApp(),
     ),
@@ -99,6 +154,10 @@ class CeoOsApp extends StatefulWidget {
 
 class _CeoOsAppState extends State<CeoOsApp> {
   late GoRouter _router;
+
+  /// Notification copy is baked in when a notification is scheduled, so the
+  /// schedule has to be rebuilt whenever the user switches language.
+  String? _notifLanguageCode;
   StreamSubscription<Uri?>? _homeWidgetClicks;
   StreamSubscription<Uri>? _appLinksSub;
   final AppLinks _appLinks = AppLinks();
@@ -106,7 +165,13 @@ class _CeoOsAppState extends State<CeoOsApp> {
   @override
   void initState() {
     super.initState();
+    // The narrator's mark is on the very first onboarding screen: decoded now,
+    // it is there on that screen's first frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(NarratorMark.precache(context));
+    });
     _router = AppRouter.create(context);
+    NotificationRouter.attach(_router);
     unawaited(_initHomeWidgetLinks());
     unawaited(_initAppLinks());
   }
@@ -130,11 +195,9 @@ class _CeoOsAppState extends State<CeoOsApp> {
     '/home',
     '/tasks',
     '/habits',
-    '/habits/complete',
     '/calendar',
-    '/focus',
     '/ceo-mode',
-    '/stats',
+    '/insights',
     '/dashboard',
     '/profile',
     '/rank',
@@ -142,14 +205,10 @@ class _CeoOsAppState extends State<CeoOsApp> {
     '/notes',
     '/upgrade',
     '/win-streak',
-    '/rewards',
     '/screen-time',
     '/screen-time-manager',
     '/screen-time-manager/blocking',
-    '/family-time',
     '/event-types',
-    '/biannual-report',
-    '/app-modules',
     '/widget-configuration',
   };
 
@@ -212,6 +271,10 @@ class _CeoOsAppState extends State<CeoOsApp> {
   Widget build(BuildContext context) {
     return Consumer2<ThemeProvider, LanguageProvider>(
       builder: (context, theme, language, _) {
+        if (_notifLanguageCode != language.languageCode) {
+          _notifLanguageCode = language.languageCode;
+          unawaited(NotificationCenter.instance.setTranslator(language.t));
+        }
         final overlayStyle = SystemUiOverlayStyle(
           statusBarBrightness: theme.currentPreset.isDark
               ? Brightness.dark

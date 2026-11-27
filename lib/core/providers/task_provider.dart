@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -5,29 +6,120 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../utils/app_logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
-import '../models/premium_models.dart';
+import '../access/plan_limit.dart';
 import '../models/task_models.dart';
-import '../repositories/premium_repository.dart';
 import '../repositories/task_repository.dart';
+import '../notifications/notification_center.dart';
+import '../notifications/notification_scheduler.dart';
+import '../notifications/sources/agenda_notifications.dart';
+import '../notifications/sources/task_notifications.dart';
 
 class TaskProvider extends ChangeNotifier {
   final TaskRepository _repository;
-  final PremiumRepository _premiumRepository;
 
   List<ParetoTask> _tasks = [];
   List<CalendarEvent> _events = [];
   List<TaskGroup> _groups = [];
   bool _isLoading = false;
+  bool _hasLoaded = false;
+  bool _hasLoadedEvents = false;
+
+  /// The account whose tasks and events were read last. The provider lives as
+  /// long as the app, so after a sign-out and another sign-in the lists in
+  /// memory are the previous account's: they do not count as read for the new
+  /// one, whose pages show their skeleton until its own read lands.
+  String? _tasksReadFor;
+  String? _eventsReadFor;
+
+  /// The account whose device copy was last taken (see [_followAccount]).
+  String? _copyFor;
+
+  /// Takes the signed-in account's device copy, the first time anything is
+  /// read for that account (L39). The lists are then on screen from the first
+  /// frame, and the network reads only bring them up to date. An account the
+  /// device holds nothing for starts empty and unread: its pages show their
+  /// bones until the first read lands, never the previous account's lists.
+  void _followAccount() {
+    final uid = _currentUid;
+    if (uid == null || uid == _copyFor) return;
+    _copyFor = uid;
+    if (_tasksReadFor != uid) {
+      final tasks = _repository.peekTasks();
+      _tasks = tasks == null ? [] : [...tasks];
+      if (tasks != null) {
+        _hasLoaded = true;
+        _tasksReadFor = uid;
+      }
+    }
+    if (_eventsReadFor != uid) {
+      final events = _repository.peekEvents();
+      _events = events == null ? [] : [...events];
+      if (events != null) {
+        _hasLoadedEvents = true;
+        _eventsReadFor = uid;
+      }
+    }
+  }
+
+  static String? get _currentUid {
+    try {
+      return Supabase.instance.client.auth.currentUser?.id;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static const _uuid = Uuid();
 
   TaskProvider({TaskRepository? repository})
-    : _repository = repository ?? TaskRepository(),
-      _premiumRepository = PremiumRepository();
+    : _repository = repository ?? TaskRepository();
 
-  List<ParetoTask> get tasks => List.unmodifiable(_tasks);
-  List<CalendarEvent> get events => List.unmodifiable(_events);
+  /// The notification sources this provider feeds. Registered only on the God
+  /// plan (see GodSurfaces): a plan without the modules schedules none of them.
+  ///
+  /// The agenda source pulls from this provider on every sync, so the rolling
+  /// window always reflects the current event list. The task source is apart
+  /// on purpose: the agenda reacts to times the user set, this one to a task
+  /// nothing has happened to.
+  Map<String, NotifSource> get notificationSources => {
+    AgendaNotificationSource.sourceId: AgendaNotificationSource(
+      events: () => _events,
+      tasks: () => _tasks,
+      translator: NotificationCenter.instance.translate,
+    ).call,
+    TaskNotificationSource.sourceId: TaskNotificationSource(
+      tasks: () => _tasks,
+      translator: NotificationCenter.instance.translate,
+    ).call,
+  };
+
+  List<ParetoTask> get tasks {
+    _followAccount();
+    return List.unmodifiable(_tasks);
+  }
+
+  List<CalendarEvent> get events {
+    _followAccount();
+    return List.unmodifiable(_events);
+  }
   List<TaskGroup> get groups => List.unmodifiable(_groups);
   bool get isLoading => _isLoading;
+
+  /// True once the first read of the tasks has finished, whatever came of it.
+  /// Before that an empty list means "not read yet", not "no task": the page
+  /// shows its skeleton, never its empty state.
+  bool get hasLoaded {
+    _followAccount();
+    return _hasLoaded && _tasksReadFor == _currentUid;
+  }
+
+  /// True once the first read of the events has finished, whatever came of
+  /// it. Before that an empty list means "not read yet", not "no event": the
+  /// calendar shows bones where the events go, never an empty month.
+  bool get hasLoadedEvents {
+    _followAccount();
+    return _hasLoadedEvents && _eventsReadFor == _currentUid;
+  }
 
   String _pendingKey() {
     final uid = Supabase.instance.client.auth.currentUser?.id ?? 'guest';
@@ -92,20 +184,26 @@ class TaskProvider extends ChangeNotifier {
     await _savePending(remaining);
   }
 
-  Future<void> loadTasks() async {
-    await loadTasksWithCompleted(includeCompleted: false);
-  }
+  /// The whole set, completed tasks included: it is what the device keeps, and
+  /// a read of half of it would take the other half off the screens.
+  Future<void> loadTasks() => loadTasksWithCompleted();
 
   Future<void> loadTasksWithCompleted({bool includeCompleted = true}) async {
+    final uid = _currentUid;
+    _followAccount();
     _isLoading = true;
     notifyListeners();
     try {
-      _tasks = await _repository.getTasks(includeCompleted: includeCompleted);
+      _tasks = [
+        ...await _repository.getTasks(includeCompleted: includeCompleted),
+      ];
       await _flushPendingIfAny();
     } catch (e) {
       AppLogger.error('loading tasks', e);
     } finally {
       _isLoading = false;
+      _hasLoaded = true;
+      _tasksReadFor = uid;
       notifyListeners();
     }
   }
@@ -119,7 +217,7 @@ class TaskProvider extends ChangeNotifier {
     }
   }
 
-  Future<PremiumCheckResult> addTask(
+  Future<PlanWriteResult> addTask(
     String title, {
     String? importance,
     String? duration,
@@ -129,19 +227,6 @@ class TaskProvider extends ChangeNotifier {
     bool syncToCalendar = false,
   }) async {
     try {
-      // Enforce limits using local state (fast + avoids schema/count drift).
-      final runtime = await _premiumRepository.getRuntime();
-      if (!runtime.resolved.canCreateUnlimitedTasks) {
-        final activeCount = _tasks.where((t) => !t.completed).length;
-        if (activeCount >= runtime.config.tasksFreeLimit) {
-          return PremiumCheckResult.blocked(
-            reason: 'tasks',
-            limit: runtime.config.tasksFreeLimit,
-            current: activeCount,
-          );
-        }
-      }
-
       await _repository.addTask(
         title,
         importance: importance,
@@ -153,8 +238,13 @@ class TaskProvider extends ChangeNotifier {
       );
       await loadTasksWithCompleted(includeCompleted: true);
       await loadEvents();
-      return const PremiumCheckResult.allowed();
+      return PlanWriteResult.saved;
     } catch (e) {
+      // The server refused because of the plan. Replaying would be refused
+      // again forever, and showing the task would show something that will
+      // never exist: neither queue it nor surface it.
+      if (isPlanLimitRefusal(e)) return PlanWriteResult.refusedByPlan;
+
       AppLogger.error('adding task', e);
       // Offline-first fallback: store a pending create and surface it locally.
       final uid = Supabase.instance.client.auth.currentUser?.id ?? 'local';
@@ -184,7 +274,7 @@ class TaskProvider extends ChangeNotifier {
         'syncToCalendar': syncToCalendar,
       });
       await _savePending(pending);
-      return const PremiumCheckResult.allowed();
+      return PlanWriteResult.saved;
     }
   }
 
@@ -226,14 +316,21 @@ class TaskProvider extends ChangeNotifier {
   }
 
   Future<void> loadEvents() async {
+    final uid = _currentUid;
+    _followAccount();
     _isLoading = true;
     notifyListeners();
     try {
       _events = await _repository.getAllEvents();
+      // Rebuild the notification schedule from the fresh list (covers add/edit/
+      // delete since each routes through loadEvents). Fire-and-forget.
+      unawaited(NotificationCenter.instance.sync());
     } catch (e) {
       AppLogger.error('loading events', e);
     } finally {
       _isLoading = false;
+      _hasLoadedEvents = true;
+      _eventsReadFor = uid;
       notifyListeners();
     }
   }

@@ -6,25 +6,31 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
-import 'package:home_widget/home_widget.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/access/blackout_policy.dart';
+import '../../core/access/paid_feature.dart';
+import '../../core/access/paywall_launcher.dart';
+import '../../core/notifications/notification_center.dart';
+
 import '../../components/components.dart';
+import '../../components/skeleton.dart';
 import '../../core/providers/ceo_mode_provider.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/theme_provider.dart';
-import '../../core/services/home_widget_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
-import '../../core/utils/android_protection_disclosure.dart';
-import 'blackout_preparation/blackout_preparation_flow_view.dart';
-import 'blackout_preparation/blackout_preparation_models.dart';
+import 'blackout_session_start.dart';
 import '../../components/ambient_backdrop.dart';
 import '../../components/glass_card.dart';
 import '../../components/liquid_button.dart';
 
 class CeoModeScreen extends StatefulWidget {
-  const CeoModeScreen({super.key});
+  const CeoModeScreen({super.key, this.openPaywall = showPaywall});
+
+  /// Opens the upgrade offer. The real paywall unless a test says otherwise.
+  final Future<void> Function(BuildContext context, {PaidFeature? feature})
+  openPaywall;
 
   @override
   State<CeoModeScreen> createState() => _CeoModeScreenState();
@@ -59,39 +65,32 @@ class _PressScaleState extends State<_PressScale> {
 }
 
 class _CeoModeScreenState extends State<CeoModeScreen> {
-  static const List<int> _durationOptions = [
-    15,
-    30,
-    45,
-    60,
-    75,
-    90,
-    120,
-    150,
-    180,
-    210,
-    240,
-  ];
-
-  bool get _isAndroid =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-
   String _t(String key) => context.watch<LanguageProvider>().t(key);
   bool _appliedDeepLinkParams = false;
 
   @override
   void initState() {
     super.initState();
+    // Before the first frame: the session state is restored from the device
+    // at once (L39).
+    unawaited(context.read<CeoModeProvider>().initialize());
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<CeoModeProvider>().initialize();
+      final ceo = context.read<CeoModeProvider>();
+      // What the plan has left today, so the wheel and the button show it
+      // before the user tries rather than after.
+      unawaited(ceo.refreshAllowance());
+      // Opening Blackout is where the app asks to send notifications.
+      //
+      // It used to ask on the menu, right after setup: no context, on the one
+      // screen already carrying the checklist and the paywall. Here the reason
+      // is on screen — this is the feature that has to tell you when a session
+      // ends — and every user reaches it, because it is a mission of the guide.
+      //
+      // On opening rather than on finishing a session: someone who abandons
+      // their first blackout still gets asked, and asking after the fact is
+      // asking about something that has already happened.
+      unawaited(NotificationCenter.instance.requestPermissionsOnce());
     });
-  }
-
-  Future<void> _persistWidgetDuration(int minutes) async {
-    await HomeWidget.saveWidgetData<int>(
-      CeoHomeWidgetService.keyBlackoutDurationMinutes,
-      minutes,
-    );
   }
 
   @override
@@ -108,111 +107,40 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
     _appliedDeepLinkParams = true;
     final duration = int.tryParse(rawDuration ?? '');
     if (duration != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
-        final provider = context.read<CeoModeProvider>();
-        final clamped = duration.clamp(15, 240);
-        provider.setDuration(clamped);
-        unawaited(_persistWidgetDuration(clamped));
+        // The widget may carry a duration the plan does not cover: it is
+        // brought back to the longest one allowed, and the widget is told.
+        final applied = await context
+            .read<CeoModeProvider>()
+            .applyRequestedDuration(
+              duration.clamp(
+                BlackoutDurationPicker.options.first,
+                BlackoutDurationPicker.options.last,
+              ),
+            );
+        unawaited(saveBlackoutWidgetDuration(applied));
       });
     }
   }
 
-  String _durationLabel(int minutes) {
-    if (minutes >= 60) {
-      final hours = minutes ~/ 60;
-      final remainingMinutes = minutes % 60;
-      return "${hours}h ${remainingMinutes.toString().padLeft(2, '0')}";
-    }
-    return '${minutes}m';
-  }
-
-  Future<void> _startSession(CeoModeProvider provider) async {
-    final confirmed = await _showStartConfirmation(provider);
-    if (confirmed != true) return;
-    if (!mounted) return;
-
-    if (provider.shouldShowPreparationFlowBeforeBlackout) {
-      final outcome = await showBlackoutPreparationFlow(
-        context: context,
-        launchContext: BlackoutPreparationLaunchContext.preBlackout,
-      );
-      if (!mounted) return;
-      await provider.persistPreparationOutcome(
-        outcome ?? BlackoutPreparationFlowOutcome.skipped,
-      );
-      if (!mounted) return;
-    }
-
-    if (_isAndroid && !provider.isAuthorized) {
-      final permissionConfirmed = await showAndroidProtectionDisclosure(
-        context: context,
-        nextStep: provider.getNextAndroidProtectionStep,
-      );
-      if (!permissionConfirmed) return;
-    }
-
-    await HapticFeedback.mediumImpact();
-    final success = await provider.startSession();
-    if (!mounted) return;
-    if (!success) {
-      final check = provider.lastPremiumCheck;
-      if (check != null && !check.allowed) {
-        await showPremiumGateDialog(context, check);
-        return;
-      }
-      final issue = provider.lastStartIssue;
-      final (title, message) = switch (issue) {
-        'block_list' => (
-          'Block List Required',
-          'Choose at least one blocked app or category before starting CEO Mode so the session can be enforced.',
-        ),
-        _ => (
-          'Setup Required',
-          'Enable Screen Time / Family Controls permissions to enforce CEO Mode protections.',
-        ),
-      };
-      await showCupertinoDialog<void>(
-        context: context,
-        builder: (ctx) => CupertinoAlertDialog(
-          title: Text(title),
-          content: Text(message),
-          actions: [
-            if (issue == 'permissions_denied')
-              CupertinoDialogAction(
-                isDefaultAction: true,
-                onPressed: () async {
-                  Navigator.of(ctx).pop();
-                  if (_isAndroid) {
-                    final confirmed = await showAndroidProtectionDisclosure(
-                      context: context,
-                      nextStep: provider.getNextAndroidProtectionStep,
-                    );
-                    if (!confirmed) return;
-                  }
-                  await provider.openSystemSettings();
-                },
-                child: Text(
-                  context.read<LanguageProvider>().t('open_settings'),
-                ),
-              ),
-            CupertinoDialogAction(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(context.read<LanguageProvider>().t('ok')),
-            ),
-          ],
-        ),
-      );
-    }
+  Future<void> _startSession(CeoModeProvider provider) {
+    return startBlackoutSession(
+      context,
+      provider: provider,
+      openPaywall: widget.openPaywall,
+      confirm: () async {
+        final confirmed = await _showStartConfirmation(provider) == true;
+        if (confirmed) await HapticFeedback.mediumImpact();
+        return confirmed;
+      },
+    );
   }
 
   Future<void> _handleProtectionAction(CeoModeProvider provider) async {
-    if (_isAndroid) {
-      final confirmed = await showAndroidProtectionDisclosure(
-        context: context,
-        nextStep: provider.getNextAndroidProtectionStep,
-      );
-      if (!confirmed) return;
+    if (isAndroidPlatform) {
+      await openProtectionExplanation(context, provider);
+      return;
     }
     if (provider.protectionStatus.shouldOpenSettings) {
       await provider.openSystemSettings();
@@ -228,17 +156,21 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
     if (provider.isAuthorized) {
       return _t('blackout_protection_granted');
     }
+    // A session is running and the service is gone: nothing is blocked now.
+    if (isAndroidPlatform && provider.isSessionActive) {
+      return _t('l20_protection_cut');
+    }
     if (!status.isSupported) {
-      return _isAndroid
+      return isAndroidPlatform
           ? _t('blackout_protection_unavailable_android')
           : _t('blackout_protection_unavailable_ios');
     }
     if (status.shouldOpenSettings) {
-      return _isAndroid
+      return isAndroidPlatform
           ? _t('blackout_protection_off_android')
           : _t('blackout_protection_off_ios');
     }
-    return _isAndroid
+    return isAndroidPlatform
         ? _t('blackout_protection_grant_android')
         : _t('blackout_protection_grant_ios');
   }
@@ -288,26 +220,6 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
                         borderRadius: BorderRadius.circular(999),
                       ),
                     ),
-                    const SizedBox(height: 18),
-                    Text(
-                      _t('blackout_confirm_title'),
-                      textAlign: TextAlign.center,
-                      style: AppTypography.title2.copyWith(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.label,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      _t('blackout_confirm_body'),
-                      textAlign: TextAlign.center,
-                      style: AppTypography.body.copyWith(
-                        fontSize: 14,
-                        height: 1.4,
-                        color: AppColors.secondaryLabel.withValues(alpha: 0.78),
-                      ),
-                    ),
                     const SizedBox(height: 20),
                     Column(
                       children: [
@@ -323,7 +235,10 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          _durationLabel(provider.selectedDurationMinutes),
+                          blackoutDurationLabel(
+                            context.read<LanguageProvider>(),
+                            provider.selectedDurationMinutes,
+                          ),
                           textAlign: TextAlign.center,
                           style: AppTypography.title3.copyWith(
                             fontSize: 16,
@@ -382,18 +297,6 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
     );
   }
 
-  String _confirmationDurationLabel(int minutes) {
-    if (minutes >= 60) {
-      final hours = minutes / 60;
-      if (hours == hours.roundToDouble()) {
-        final value = hours.toInt();
-        return value == 1 ? '1 hour' : '$value hours';
-      }
-      return '${hours.toStringAsFixed(1)} hours';
-    }
-    return minutes == 1 ? '1 minute' : '$minutes minutes';
-  }
-
   @override
   Widget build(BuildContext context) {
     context.watch<ThemeProvider>();
@@ -411,17 +314,18 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
                   children: [
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                      child: ceo.isInitialized
-                          ? (ceo.state == CeoModeState.idle
-                                ? _setupView(ceo)
-                                : ceo.state == CeoModeState.active
-                                ? _activeView(ceo)
-                                : _exitPendingView(ceo))
-                          : Center(
-                              child: CupertinoActivityIndicator(
-                                color: AppColors.primaryOrange,
-                              ),
-                            ),
+                      // Until the provider has restored its state, the idle
+                      // screen stands in with bones where the restored values
+                      // go: it is the screen most people land on.
+                      child: Skeleton(
+                        active: !ceo.isInitialized,
+                        child:
+                            !ceo.isInitialized || ceo.state == CeoModeState.idle
+                            ? _setupView(ceo)
+                            : ceo.state == CeoModeState.active
+                            ? _activeView(ceo)
+                            : _exitPendingView(ceo),
+                      ),
                     ),
                     Positioned(
                       top: 0,
@@ -552,7 +456,12 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
     );
   }
 
+  /// The idle screen. Before the provider is initialized ([Skeleton] above),
+  /// its titles, cards and essential apps are already there; the wheel's
+  /// durations, the protection line and the start button are bones.
   Widget _setupView(CeoModeProvider ceo) {
+    final language = context.watch<LanguageProvider>();
+    final pending = !ceo.isInitialized;
     return ListView(
       padding: const EdgeInsets.fromLTRB(8, 92, 8, 24),
       children: [
@@ -597,7 +506,7 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _setupSectionTitle('Duration'),
+              _setupSectionTitle(_t('blackout_duration')),
               const SizedBox(height: 9),
               Container(
                 height: 118,
@@ -609,47 +518,24 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
                     width: 0.5,
                   ),
                 ),
-                child: CupertinoPicker(
-                  itemExtent: 34,
-                  scrollController: FixedExtentScrollController(
-                    initialItem: _durationOptions
-                        .indexWhere((m) => m == ceo.selectedDurationMinutes)
-                        .clamp(0, _durationOptions.length - 1),
-                  ),
-                  onSelectedItemChanged: (index) {
-                    final value = _durationOptions[index];
-                    ceo.setDuration(value);
-                    unawaited(_persistWidgetDuration(value));
-                  },
-                  selectionOverlay: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 11),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: AppColors.border.withValues(alpha: 0.40),
-                        width: 0.5,
-                      ),
-                      color: AppColors.white.withValues(alpha: 0.035),
+                child: BoneSwap(
+                  pending: pending,
+                  bone: const _DurationWheelBone(),
+                  child: BlackoutDurationPicker(
+                    selectedMinutes: ceo.selectedDurationMinutes,
+                    allowance: ceo.allowance,
+                    labelFor: (minutes) =>
+                        blackoutDurationLabel(language, minutes),
+                    lockedLabel: _t('blackout_duration_locked'),
+                    onSelected: (minutes) {
+                      ceo.setDuration(minutes);
+                      unawaited(saveBlackoutWidgetDuration(minutes));
+                    },
+                    onLockedSelected: () => widget.openPaywall(
+                      context,
+                      feature: PaidFeature.blackoutUnlimited,
                     ),
                   ),
-                  children: _durationOptions
-                      .map(
-                        (minutes) => Center(
-                          child: Text(
-                            _durationLabel(minutes),
-                            style: AppTypography.mono.copyWith(
-                              fontSize: 21,
-                              fontWeight: FontWeight.w800,
-                              color: minutes == ceo.selectedDurationMinutes
-                                  ? AppColors.label
-                                  : AppColors.secondaryLabel.withValues(
-                                      alpha: 0.42,
-                                    ),
-                            ),
-                          ),
-                        ),
-                      )
-                      .toList(growable: false),
                 ),
               ),
             ],
@@ -672,13 +558,19 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _setupSectionTitle('Essential apps (3)'),
+              _setupSectionTitle(_t('blackout_essential_apps')),
               const SizedBox(height: 9),
-              _approvedAppItem(CupertinoIcons.phone, 'Phone'),
+              _approvedAppItem(CupertinoIcons.phone, _t('blackout_app_phone')),
               const SizedBox(height: 6),
-              _approvedAppItem(CupertinoIcons.chat_bubble_2, 'Messages'),
+              _approvedAppItem(
+                CupertinoIcons.chat_bubble_2,
+                _t('blackout_app_messages'),
+              ),
               const SizedBox(height: 6),
-              _approvedAppItem(CupertinoIcons.calendar, 'Calendar'),
+              _approvedAppItem(
+                CupertinoIcons.calendar,
+                _t('blackout_app_calendar'),
+              ),
             ],
           ),
         ),
@@ -692,87 +584,148 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
             color: AppColors.border.withValues(alpha: 0.30),
             width: 0.5,
           ),
-          child: Row(
-            children: [
-              Icon(
-                ceo.isAuthorized
-                    ? CupertinoIcons.checkmark_shield_fill
-                    : CupertinoIcons.shield_lefthalf_fill,
-                size: 18,
-                color: ceo.isAuthorized
-                    ? AppColors.success
-                    : AppColors.primaryOrange,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  _protectionStatusMessage(ceo),
-                  style: AppTypography.footnote.copyWith(
-                    fontSize: 12,
-                    height: 1.25,
-                    color: AppColors.secondaryLabel,
+          child: BoneSwap(
+            pending: pending,
+            bone: const _ProtectionLineBone(),
+            child: Row(
+              children: [
+                Icon(
+                  ceo.isAuthorized
+                      ? CupertinoIcons.checkmark_shield_fill
+                      : CupertinoIcons.shield_lefthalf_fill,
+                  size: 18,
+                  color: ceo.isAuthorized
+                      ? AppColors.success
+                      : AppColors.primaryOrange,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _protectionStatusMessage(ceo),
+                    style: _protectionMessageStyle,
                   ),
                 ),
-              ),
-              CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                minimumSize: Size.zero,
-                onPressed: () => _handleProtectionAction(ceo),
-                child: Text(
-                  _protectionActionLabel(ceo),
-                  style: AppTypography.mono.copyWith(
-                    fontSize: 11,
-                    color: const Color(0xFF4C7DFF),
-                    fontWeight: FontWeight.w600,
+                CupertinoButton(
+                  padding: _protectionActionPadding,
+                  minimumSize: Size.zero,
+                  onPressed: () => _handleProtectionAction(ceo),
+                  child: Text(
+                    _protectionActionLabel(ceo),
+                    style: _protectionActionStyle,
                   ),
                 ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        _PressScale(
-          pressedScale: 0.96,
-          child: GestureDetector(
-            onTap: ceo.isBusy ? null : () => _startSession(ceo),
-            child: AnimatedOpacity(
-              duration: const Duration(milliseconds: 140),
-              opacity: ceo.isBusy ? 0.85 : 1,
-              child: Container(
-                width: double.infinity,
-                height: 54,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(20),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      AppColors.label.withValues(alpha: 0.88),
-                      AppColors.secondaryLabel.withValues(alpha: 0.84),
-                    ],
-                  ),
-                  border: Border.all(
-                    color: AppColors.border.withValues(alpha: 0.40),
-                    width: 0.5,
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: ceo.isBusy
-                    ? CupertinoActivityIndicator(color: AppColors.background)
-                    : Text(
-                        _t('blackout_confirm_start'),
-                        style: AppTypography.callout.copyWith(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.background,
-                        ),
-                      ),
-              ),
+              ],
             ),
           ),
         ),
+        const SizedBox(height: 18),
+        // Which control stands here (start, or the day's session used) is
+        // only known once the provider is ready. Until then the start button
+        // stands in, switched off: its label is fixed text.
+        BoneSwap(
+          pending: pending,
+          bone: _startButton(ceo, enabled: false),
+          child: ceo.allowance.canStartNow
+              ? _startButton(ceo)
+              : Column(children: _dayUsedControls()),
+        ),
       ],
     );
+  }
+
+  /// The start button. Switched off ([enabled] false) it is drawn as the app
+  /// draws a button with nothing to do (see [LiquidButton]): a faint fill, a
+  /// tertiary label, no press.
+  Widget _startButton(CeoModeProvider ceo, {bool enabled = true}) {
+    final busy = enabled && ceo.isBusy;
+    final button = GestureDetector(
+      onTap: !enabled || busy ? null : () => _startSession(ceo),
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 140),
+        opacity: busy ? 0.85 : 1,
+        child: Container(
+          width: double.infinity,
+          height: _startButtonHeight,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: enabled
+                  ? [
+                      AppColors.label.withValues(alpha: 0.88),
+                      AppColors.secondaryLabel.withValues(alpha: 0.84),
+                    ]
+                  : [
+                      AppColors.label.withValues(alpha: 0.10),
+                      AppColors.label.withValues(alpha: 0.07),
+                    ],
+            ),
+            border: Border.all(
+              color: AppColors.border.withValues(alpha: 0.40),
+              width: 0.5,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: busy
+              ? CupertinoActivityIndicator(color: AppColors.background)
+              : Text(
+                  _t('blackout_confirm_start'),
+                  style: AppTypography.callout.copyWith(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: enabled
+                        ? AppColors.background
+                        : AppColors.tertiaryLabel,
+                  ),
+                ),
+        ),
+      ),
+    );
+    if (!enabled) return Semantics(button: true, enabled: false, child: button);
+    return _PressScale(pressedScale: 0.96, child: button);
+  }
+
+  /// The free session of the day is used: the button says when the next one
+  /// is, and the way to not wait is one tap away.
+  List<Widget> _dayUsedControls() {
+    return [
+      Container(
+        width: double.infinity,
+        height: 54,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          color: AppColors.cardBackgroundStrong.withValues(alpha: 0.5),
+          border: Border.all(
+            color: AppColors.border.withValues(alpha: 0.30),
+            width: 0.5,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          _t('blackout_free_next_session'),
+          style: AppTypography.callout.copyWith(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: AppColors.secondaryLabel,
+          ),
+        ),
+      ),
+      const SizedBox(height: 4),
+      CupertinoButton(
+        minimumSize: const Size(44, 44),
+        onPressed: () =>
+            widget.openPaywall(context, feature: PaidFeature.blackoutUnlimited),
+        child: Text(
+          _t('blackout_free_unlimited_link'),
+          style: AppTypography.callout.copyWith(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: AppColors.primaryOrange,
+          ),
+        ),
+      ),
+    ];
   }
 
   Widget _setupSectionTitle(String label) {
@@ -783,6 +736,55 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
         fontWeight: FontWeight.w700,
         color: AppColors.secondaryLabel,
         letterSpacing: 0,
+      ),
+    );
+  }
+
+  /// Shown during a session once the Accessibility service has stopped: nothing
+  /// is blocked, and the way back is the explanation screen.
+  Widget _protectionCutBanner(CeoModeProvider provider) {
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+      borderRadius: 18,
+      level: GlassCardLevel.standard,
+      showEdgeGlow: false,
+      border: Border.all(
+        color: AppColors.warning.withValues(alpha: 0.5),
+        width: 0.8,
+      ),
+      child: Row(
+        children: [
+          Icon(
+            CupertinoIcons.shield_lefthalf_fill,
+            size: 18,
+            color: AppColors.warning,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _t('l20_protection_cut'),
+              style: AppTypography.footnote.copyWith(
+                fontSize: 12,
+                height: 1.25,
+                color: AppColors.label,
+              ),
+            ),
+          ),
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            minimumSize: Size.zero,
+            onPressed: () =>
+                unawaited(openProtectionExplanation(context, provider)),
+            child: Text(
+              _t('blackout_action_open_settings'),
+              style: AppTypography.mono.copyWith(
+                fontSize: 11,
+                color: const Color(0xFF4C7DFF),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -808,6 +810,10 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (isAndroidPlatform && !ceo.isAuthorized) ...[
+                    _protectionCutBanner(ceo),
+                    const SizedBox(height: 14),
+                  ],
                   _glowSurface(
                     glowColor: AppColors.primaryOrange.withValues(alpha: 0.22),
                     borderRadius: 32,
@@ -824,12 +830,16 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
                           ],
                         ),
                         border: Border.all(
-                          color: AppColors.primaryOrange.withValues(alpha: 0.35),
+                          color: AppColors.primaryOrange.withValues(
+                            alpha: 0.35,
+                          ),
                           width: 1,
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: AppColors.primaryOrange.withValues(alpha: 0.12),
+                            color: AppColors.primaryOrange.withValues(
+                              alpha: 0.12,
+                            ),
                             blurRadius: 28,
                             offset: const Offset(0, 10),
                           ),
@@ -908,7 +918,9 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
                           Container(
                             height: 1,
                             width: double.infinity,
-                            color: AppColors.borderStrong.withValues(alpha: 0.25),
+                            color: AppColors.borderStrong.withValues(
+                              alpha: 0.25,
+                            ),
                           ),
                           const SizedBox(height: 16),
                           // Reassurance copy.
@@ -927,7 +939,9 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
                   ),
                   const SizedBox(height: 22),
                   LiquidButton(
-                    label: _t('blackout_request_exit').replaceAll('{minutes}', '10'),
+                    label: _t(
+                      'blackout_request_exit',
+                    ).replaceAll('{minutes}', '10'),
                     fullWidth: true,
                     onPressed: ceo.requestExit,
                   ),
@@ -945,180 +959,210 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
       builder: (context, constraints) {
         final dialSize = constraints.maxWidth.clamp(260.0, 340.0);
 
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(8, 6, 8, 22),
-          children: [
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 380),
-                child: Column(
-                  children: [
-                    _glowSurface(
-                      glowColor: AppColors.error.withValues(alpha: 0.16),
-                      borderRadius: 220,
-                      child: SizedBox(
-                        width: dialSize,
-                        height: dialSize,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: RadialGradient(
-                              center: const Alignment(0, -0.08),
-                              radius: 0.92,
-                              colors: [
-                                AppColors.backgroundLight.withValues(
-                                  alpha: 0.96,
-                                ),
-                                AppColors.cardBackgroundAlt.withValues(
-                                  alpha: 0.96,
-                                ),
-                                AppColors.background.withValues(alpha: 0.98),
-                              ],
-                              stops: const [0, 0.62, 1],
-                            ),
-                            border: Border.all(
-                              color: AppColors.error.withValues(alpha: 0.38),
-                              width: 1.15,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppColors.error.withValues(alpha: 0.12),
-                                blurRadius: 44,
-                                spreadRadius: -10,
+        return SizedBox(
+          height: constraints.maxHeight,
+          width: double.infinity,
+          child: Column(
+            children: [
+              const Spacer(flex: 3),
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 380),
+                  child: _glowSurface(
+                    glowColor: AppColors.error.withValues(alpha: 0.16),
+                    borderRadius: 220,
+                    child: SizedBox(
+                      width: dialSize,
+                      height: dialSize,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(
+                            center: const Alignment(0, -0.08),
+                            radius: 0.92,
+                            colors: [
+                              AppColors.backgroundLight.withValues(alpha: 0.96),
+                              AppColors.cardBackgroundAlt.withValues(
+                                alpha: 0.96,
                               ),
-                              BoxShadow(
-                                color: AppColors.black.withValues(alpha: 0.22),
-                                blurRadius: 28,
-                                offset: const Offset(0, 14),
-                                spreadRadius: -12,
-                              ),
+                              AppColors.background.withValues(alpha: 0.98),
                             ],
+                            stops: const [0, 0.62, 1],
                           ),
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              Container(
-                                width: dialSize * 0.82,
-                                height: dialSize * 0.82,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: AppColors.white.withValues(
-                                      alpha: 0.04,
-                                    ),
-                                    width: 1,
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                width: dialSize * 0.56,
-                                height: dialSize * 0.56,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
+                          border: Border.all(
+                            color: AppColors.error.withValues(alpha: 0.38),
+                            width: 1.15,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppColors.error.withValues(alpha: 0.12),
+                              blurRadius: 44,
+                              spreadRadius: -10,
+                            ),
+                            BoxShadow(
+                              color: AppColors.black.withValues(alpha: 0.22),
+                              blurRadius: 28,
+                              offset: const Offset(0, 14),
+                              spreadRadius: -12,
+                            ),
+                          ],
+                        ),
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Container(
+                              width: dialSize * 0.82,
+                              height: dialSize * 0.82,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
                                   color: AppColors.white.withValues(
-                                    alpha: 0.015,
+                                    alpha: 0.04,
                                   ),
+                                  width: 1,
                                 ),
                               ),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 24,
-                                ),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Container(
-                                      width: 44,
-                                      height: 44,
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
+                            ),
+                            Container(
+                              width: dialSize * 0.56,
+                              height: dialSize * 0.56,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: AppColors.white.withValues(alpha: 0.015),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: AppColors.white.withValues(
+                                        alpha: 0.055,
+                                      ),
+                                      border: Border.all(
                                         color: AppColors.white.withValues(
-                                          alpha: 0.055,
-                                        ),
-                                        border: Border.all(
-                                          color: AppColors.white.withValues(
-                                            alpha: 0.08,
-                                          ),
+                                          alpha: 0.08,
                                         ),
                                       ),
-                                      alignment: Alignment.center,
-                                      child: Icon(
-                                        CupertinoIcons.timer,
-                                        size: 22,
-                                        color: AppColors.secondaryLabel,
-                                      ),
                                     ),
-                                    const SizedBox(height: 18),
-                                    Text(
-                                      _t('blackout_exit_countdown'),
-                                      textAlign: TextAlign.center,
-                                      style: AppTypography.overline.copyWith(
-                                        fontSize: 12,
-                                        color: AppColors.warning,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: 1.8,
-                                      ),
+                                    alignment: Alignment.center,
+                                    child: Icon(
+                                      CupertinoIcons.timer,
+                                      size: 22,
+                                      color: AppColors.secondaryLabel,
                                     ),
-                                    const SizedBox(height: 10),
-                                    Text(
-                                      ceo.exitCountdownLabel,
-                                      textAlign: TextAlign.center,
-                                      style: AppTypography.heroDisplay.copyWith(
-                                        fontSize: dialSize < 300 ? 62 : 72,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.label,
-                                        letterSpacing: -2.6,
-                                      ),
+                                  ),
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    ceo.exitCountdownLabel,
+                                    textAlign: TextAlign.center,
+                                    style: AppTypography.heroDisplay.copyWith(
+                                      fontSize: dialSize < 300 ? 62 : 72,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.label,
+                                      letterSpacing: -2.6,
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(height: 18),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 290),
-                      child: Text(
-                        _t('blackout_exit_hint'),
-                        textAlign: TextAlign.center,
-                        style: AppTypography.footnote.copyWith(
-                          fontSize: 13,
-                          height: 1.42,
-                          color: AppColors.secondaryLabel.withValues(
-                            alpha: 0.74,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    LiquidButton(
-                      label: _t('blackout_return_to_session'),
-                      fullWidth: true,
-                      onPressed: ceo.returnToSession,
-                    ),
-                    const SizedBox(height: 10),
-                    Opacity(
-                      opacity: ceo.canFinalizeExit ? 1 : 0.45,
-                      child: LiquidButton(
-                        label: ceo.canFinalizeExit
-                            ? 'QUIT NOW'
-                            : 'WAIT FOR COUNTDOWN',
-                        fullWidth: true,
-                        onPressed: ceo.canFinalizeExit
-                            ? ceo.finalizeExit
-                            : null,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(height: 30),
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 380),
+                  child: LiquidButton(
+                    label: _t('blackout_return_to_session'),
+                    fullWidth: true,
+                    onPressed: ceo.returnToSession,
+                  ),
+                ),
+              ),
+              if (ceo.canFinalizeExit) ...[
+                const SizedBox(height: 10),
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 380),
+                    child: LiquidButton(
+                      label: _t('blackout_quit_now'),
+                      fullWidth: true,
+                      onPressed: ceo.finalizeExit,
+                    ),
+                  ),
+                ),
+              ],
+              const Spacer(flex: 4),
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 380),
+                  child: _blackoutRestartNotice(),
+                ),
+              ),
+              const SizedBox(height: 4),
+            ],
+          ),
         );
       },
+    );
+  }
+
+  /// Bottom notice on the exit-pending screen: leaving the app or locking the
+  /// phone resets the exit countdown to 10:00 (anti-cheat). Theme-aware via
+  /// AppColors so it reads correctly in both light and dark themes.
+  Widget _blackoutRestartNotice() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: AppColors.cardBackgroundStrong.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: AppColors.warning.withValues(alpha: 0.30),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: AppColors.warning.withValues(alpha: 0.14),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              CupertinoIcons.lock_fill,
+              size: 17,
+              color: AppColors.warning,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              _t('blackout_exit_reset_warning'),
+              style: AppTypography.footnote.copyWith(
+                fontSize: 13,
+                height: 1.36,
+                color: AppColors.secondaryLabel,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1190,6 +1234,54 @@ class _CeoModeScreenState extends State<CeoModeScreen> {
   }
 }
 
+const double _startButtonHeight = 54;
+
+const EdgeInsets _protectionActionPadding = EdgeInsets.symmetric(
+  horizontal: 8,
+  vertical: 4,
+);
+
+TextStyle get _protectionMessageStyle => AppTypography.footnote.copyWith(
+  fontSize: 12,
+  height: 1.25,
+  color: AppColors.secondaryLabel,
+);
+
+TextStyle get _protectionActionStyle => AppTypography.mono.copyWith(
+  fontSize: 11,
+  color: const Color(0xFF4C7DFF),
+  fontWeight: FontWeight.w600,
+);
+
+/// The protection line before the provider has read the protection status:
+/// the shield, the status and its action are bones of their own sizes.
+class _ProtectionLineBone extends StatelessWidget {
+  const _ProtectionLineBone();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const Bone.circle(size: 18),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FractionallySizedBox(
+              widthFactor: 0.58,
+              child: Bone.text(_protectionMessageStyle),
+            ),
+          ),
+        ),
+        Padding(
+          padding: _protectionActionPadding,
+          child: Bone.text(_protectionActionStyle, width: 56),
+        ),
+      ],
+    );
+  }
+}
+
 class _CountdownRingPainter extends CustomPainter {
   _CountdownRingPainter({
     required this.progress,
@@ -1243,5 +1335,240 @@ class _CountdownRingPainter extends CustomPainter {
     return oldDelegate.progress != progress ||
         oldDelegate.baseColor != baseColor ||
         oldDelegate.accentColor != accentColor;
+  }
+}
+
+/// The wheel that sets how long a Blackout lasts.
+///
+/// Every duration stays on the wheel. The ones [allowance] does not cover carry
+/// a lock: landing on one opens [onLockedSelected] (the upgrade offer) and
+/// sends the wheel back to the last duration that was free to take. Nothing is
+/// reported while the wheel is still moving, only where it comes to rest.
+class BlackoutDurationPicker extends StatefulWidget {
+  const BlackoutDurationPicker({
+    super.key,
+    required this.selectedMinutes,
+    required this.allowance,
+    required this.labelFor,
+    required this.lockedLabel,
+    required this.onSelected,
+    required this.onLockedSelected,
+  });
+
+  static const List<int> options = blackoutDurations;
+
+  /// Key of the lock shown beside [minutes], when that duration is locked.
+  static Key lockKey(int minutes) =>
+      ValueKey('blackout-duration-lock-$minutes');
+
+  final int selectedMinutes;
+  final BlackoutAllowance allowance;
+  final String Function(int minutes) labelFor;
+
+  /// Read aloud for the lock, which is otherwise only an icon.
+  final String lockedLabel;
+
+  /// The wheel rested on a duration the plan covers.
+  final ValueChanged<int> onSelected;
+
+  /// The wheel rested on a duration the plan does not cover.
+  final VoidCallback onLockedSelected;
+
+  @override
+  State<BlackoutDurationPicker> createState() => _BlackoutDurationPickerState();
+}
+
+class _BlackoutDurationPickerState extends State<BlackoutDurationPicker> {
+  static const double _lockSlot = 23;
+
+  late final FixedExtentScrollController _controller;
+  late int _pendingIndex;
+  late int _allowedIndex;
+
+  /// The nearest duration at or below [minutes] on the wheel.
+  int _indexFor(int minutes) {
+    final index = BlackoutDurationPicker.options.lastIndexWhere(
+      (option) => option <= minutes,
+    );
+    return index < 0 ? 0 : index;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _pendingIndex = _allowedIndex = _indexFor(widget.selectedMinutes);
+    _controller = FixedExtentScrollController(initialItem: _pendingIndex);
+  }
+
+  @override
+  void didUpdateWidget(BlackoutDurationPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The duration changed from outside the wheel (the widget's link, a plan
+    // that no longer covers the pick): the wheel follows. A change the wheel
+    // itself reported already has it in place.
+    if (oldWidget.selectedMinutes == widget.selectedMinutes) return;
+    final index = _indexFor(widget.selectedMinutes);
+    _allowedIndex = index;
+    if (index != _pendingIndex) {
+      _pendingIndex = index;
+      _controller.jumpToItem(index);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool _onScroll(ScrollNotification notification) {
+    // Deferred: the wheel is still finishing its scroll when this arrives, and
+    // sending it somewhere else from inside that would cancel the new move.
+    if (notification is ScrollEndNotification) scheduleMicrotask(_settle);
+    return false;
+  }
+
+  void _settle() {
+    if (!mounted) return;
+    final minutes = BlackoutDurationPicker.options[_pendingIndex];
+    if (widget.allowance.allowsDuration(minutes)) {
+      _allowedIndex = _pendingIndex;
+      if (minutes != widget.selectedMinutes) widget.onSelected(minutes);
+      return;
+    }
+    widget.onLockedSelected();
+    _controller.animateToItem(
+      _allowedIndex,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Widget _row(int minutes) {
+    final locked = !widget.allowance.allowsDuration(minutes);
+    final chosen = minutes == widget.selectedMinutes;
+    return Center(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Same width on both sides, so the durations stay centred on the
+          // wheel whether or not a lock sits beside them.
+          const SizedBox(width: _lockSlot),
+          Text(
+            widget.labelFor(minutes),
+            style: _wheelLabelStyle.copyWith(
+              color: chosen
+                  ? AppColors.label
+                  : AppColors.secondaryLabel.withValues(
+                      alpha: locked ? 0.3 : 0.42,
+                    ),
+            ),
+          ),
+          SizedBox(
+            width: _lockSlot,
+            child: locked
+                ? Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Icon(
+                      CupertinoIcons.lock_fill,
+                      key: BlackoutDurationPicker.lockKey(minutes),
+                      size: 15,
+                      color: AppColors.primaryOrange.withValues(alpha: 0.75),
+                      semanticLabel: widget.lockedLabel,
+                    ),
+                  )
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScroll,
+      child: CupertinoPicker(
+        itemExtent: _wheelItemExtent,
+        scrollController: _controller,
+        onSelectedItemChanged: (index) => _pendingIndex = index,
+        selectionOverlay: const _WheelSelectionBand(),
+        children: BlackoutDurationPicker.options
+            .map(_row)
+            .toList(growable: false),
+      ),
+    );
+  }
+}
+
+const double _wheelItemExtent = 34;
+
+TextStyle get _wheelLabelStyle =>
+    AppTypography.mono.copyWith(fontSize: 21, fontWeight: FontWeight.w800);
+
+/// The band that marks the chosen row of the duration wheel.
+class _WheelSelectionBand extends StatelessWidget {
+  const _WheelSelectionBand();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 11),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: AppColors.border.withValues(alpha: 0.40),
+          width: 0.5,
+        ),
+        color: AppColors.white.withValues(alpha: 0.035),
+      ),
+    );
+  }
+}
+
+/// The duration wheel before the chosen duration is known: its band is drawn
+/// for real, and the durations are bones where the wheel draws them, smaller
+/// and fainter away from the band.
+class _DurationWheelBone extends StatelessWidget {
+  const _DurationWheelBone();
+
+  /// The rows around the band, as the wheel shows them: distance from the
+  /// centre, width of the label, how much the curve squeezes it, and how
+  /// faint it is. Widths differ like "30 min" and "1 h 00" do.
+  static const _neighbours = [
+    (offset: -47.5, width: 66.0, squeeze: 0.45, opacity: 0.3),
+    (offset: -28.5, width: 70.0, squeeze: 0.85, opacity: 0.5),
+    (offset: 28.5, width: 62.0, squeeze: 0.85, opacity: 0.5),
+    (offset: 47.5, width: 60.0, squeeze: 0.45, opacity: 0.3),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final label = _wheelLabelStyle;
+    return SizedBox.expand(
+      child: Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          const SizedBox(
+            height: _wheelItemExtent,
+            width: double.infinity,
+            child: _WheelSelectionBand(),
+          ),
+          Bone.text(label, width: 73),
+          for (final row in _neighbours)
+            Transform.translate(
+              offset: Offset(0, row.offset),
+              child: Opacity(
+                opacity: row.opacity,
+                child: Transform.scale(
+                  scaleY: row.squeeze,
+                  child: Bone.text(label, width: row.width),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }

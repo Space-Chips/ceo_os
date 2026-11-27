@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
+import 'package:provider/provider.dart';
 
 import '../../components/blocked_token_views.dart';
+import '../../core/providers/language_provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 
@@ -68,6 +70,14 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
   late int _draftLimitMinutes;
   String? _resolvedDisplayName;
 
+  bool get _isFr => context
+      .read<LanguageProvider>()
+      .languageCode
+      .toLowerCase()
+      .startsWith('fr');
+
+  String _t(String key) => context.read<LanguageProvider>().t(key);
+
   @override
   void initState() {
     super.initState();
@@ -131,50 +141,76 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
     final fn = widget.onSetDailyLimit;
     if (fn == null) return;
     if (_draftLimitMinutes == widget.currentDailyLimitMinutes) {
-      Navigator.of(context).pop();
+      _closeThen(() async {});
       return;
     }
     if (_draftIsLoosening) {
+      final isFr = _isFr;
       final approved = await _runFrictionFlow(
-        introTitle: 'Increase daily limit?',
-        introBody:
-            'You are loosening the daily limit on "${widget.fallbackTitle}" '
-            'from ${_humanMinutes(widget.currentDailyLimitMinutes)} to '
-            '${_humanMinutes(_draftLimitMinutes)}.\n\n'
-            'Loosening usually happens in moments of weakness. The '
-            '20-second hold below is here so you have time to reconsider.',
-        confirmLabel: 'Hold to increase',
-        finalTitle: 'Increase now?',
-        finalBody:
-            'New daily limit: ${_humanMinutes(_draftLimitMinutes)}.\n'
-            'You can always tighten it back down later — no friction the '
-            'other way.',
-        finalConfirmLabel: 'Increase',
+        introTitle: isFr ? 'Augmenter la limite quotidienne ?' : 'Increase daily limit?',
+        introBody: isFr
+            ? 'Tu assouplis la limite quotidienne de "${widget.fallbackTitle}" '
+                  'de ${_humanMinutes(widget.currentDailyLimitMinutes)} à '
+                  '${_humanMinutes(_draftLimitMinutes)}.\n\n'
+                  'L\'assouplissement arrive souvent dans les moments de faiblesse. '
+                  'Le maintien de 20 secondes ci-dessous te laisse le temps de reconsidérer.'
+            : 'You are loosening the daily limit on "${widget.fallbackTitle}" '
+                  'from ${_humanMinutes(widget.currentDailyLimitMinutes)} to '
+                  '${_humanMinutes(_draftLimitMinutes)}.\n\n'
+                  'Loosening usually happens in moments of weakness. The '
+                  '20-second hold below is here so you have time to reconsider.',
+        confirmLabel: isFr ? 'Maintenir pour augmenter' : 'Hold to increase',
+        finalTitle: isFr ? 'Augmenter maintenant ?' : 'Increase now?',
+        finalBody: isFr
+            ? 'Nouvelle limite quotidienne : ${_humanMinutes(_draftLimitMinutes)}.\n'
+                  'Tu peux toujours la resserrer plus tard — aucune friction dans ce sens.'
+            : 'New daily limit: ${_humanMinutes(_draftLimitMinutes)}.\n'
+                  'You can always tighten it back down later — no friction the '
+                  'other way.',
+        finalConfirmLabel: isFr ? 'Augmenter' : 'Increase',
       );
       if (!approved || !mounted) return;
     }
-    await fn(_draftLimitMinutes);
-    if (mounted) Navigator.of(context).pop();
+    _closeThen(() => fn(_draftLimitMinutes));
   }
 
+  /// Closes the sheet at once, then saves (L43). The page behind shows the
+  /// change as soon as it is saved, and tells if it failed; the sheet waited for
+  /// the save, with its button still live, so a second tap closed it before the
+  /// first had finished. Only the first tap closes it.
+  void _closeThen(Future<void> Function() save) {
+    if (_closing) return;
+    _closing = true;
+    Navigator.of(context).pop();
+    unawaited(save());
+  }
+
+  bool _closing = false;
+
   Future<void> _handleRemove() async {
+    final isFr = _isFr;
     final approved = await _runFrictionFlow(
-      introTitle: 'Remove from block list?',
-      introBody:
-          'You are about to fully unblock "${widget.fallbackTitle}". '
-          'This is the easy path back to a bad habit — and the reason this '
-          'screen has friction. Hold the button below for 20 seconds to '
-          'confirm you really want to do this.',
-      confirmLabel: 'Hold to unblock',
-      finalTitle: 'Unblock for real?',
-      finalBody:
-          '"${widget.fallbackTitle}" will be removed from your block list '
-          'immediately. You can re-add it later if you change your mind.',
-      finalConfirmLabel: 'Unblock',
+      introTitle: isFr ? 'Retirer de la liste de blocage ?' : 'Remove from block list?',
+      introBody: isFr
+          ? 'Tu es sur le point de débloquer complètement "${widget.fallbackTitle}". '
+                'C\'est le chemin facile vers une mauvaise habitude — et la raison de la '
+                'friction de cet écran. Maintiens le bouton ci-dessous 20 secondes pour '
+                'confirmer que tu le veux vraiment.'
+          : 'You are about to fully unblock "${widget.fallbackTitle}". '
+                'This is the easy path back to a bad habit — and the reason this '
+                'screen has friction. Hold the button below for 20 seconds to '
+                'confirm you really want to do this.',
+      confirmLabel: isFr ? 'Maintenir pour débloquer' : 'Hold to unblock',
+      finalTitle: isFr ? 'Débloquer pour de vrai ?' : 'Unblock for real?',
+      finalBody: isFr
+          ? '"${widget.fallbackTitle}" sera retiré de ta liste de blocage '
+                'immédiatement. Tu pourras le rajouter plus tard si tu changes d\'avis.'
+          : '"${widget.fallbackTitle}" will be removed from your block list '
+                'immediately. You can re-add it later if you change your mind.',
+      finalConfirmLabel: isFr ? 'Débloquer' : 'Unblock',
     );
     if (!approved || !mounted) return;
-    await widget.onRemove();
-    if (mounted) Navigator.of(context).pop();
+    _closeThen(widget.onRemove);
   }
 
   Future<bool> _runFrictionFlow({
@@ -201,7 +237,7 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
         ),
         actions: [
           CupertinoDialogAction(
-            child: const Text('Keep blocked'),
+            child: Text(_isFr ? 'Garder bloqué' : 'Keep blocked'),
             onPressed: () => Navigator.of(ctx).pop(false),
           ),
           CupertinoDialogAction(
@@ -266,7 +302,7 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
                 CupertinoButton(
                   onPressed: () => Navigator.of(context).pop(),
                   child: Text(
-                    'Close',
+                    _t('close'),
                     style: AppTypography.callout.copyWith(
                       color: AppColors.secondaryLabel,
                       fontWeight: FontWeight.w600,
@@ -349,7 +385,7 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
             children: [
               Text(
                 _draftLimitMinutes == 0
-                    ? 'Always blocked'
+                    ? _t('screen_time_always_blocked')
                     : _humanMinutes(_draftLimitMinutes),
                 style: AppTypography.title2.copyWith(
                   fontSize: 26,
@@ -360,7 +396,7 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
               const SizedBox(width: 8),
               if (_draftLimitMinutes > 0)
                 Text(
-                  '/ day',
+                  _t('l16b_per_day'),
                   style: AppTypography.subhead.copyWith(
                     color: AppColors.tertiaryLabel,
                     fontWeight: FontWeight.w500,
@@ -369,13 +405,19 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
             ],
           ),
           const SizedBox(height: 12),
-          CupertinoSlider(
-            value: _draftLimitMinutes.toDouble(),
-            min: 0,
-            max: 240,
-            divisions: 48, // 5-minute steps (0, 5, 10 … 240)
-            onChanged: (v) =>
-                setState(() => _draftLimitMinutes = v.round()),
+          SizedBox(
+            width: double.infinity,
+            child: CupertinoSlider(
+              // Index into _limitStops (non-linear), not raw minutes, so the
+              // spacing is fine at the bottom and coarse at the top. The
+              // full-width SizedBox keeps the track as long as before.
+              value: _nearestLimitStopIndex(_draftLimitMinutes).toDouble(),
+              min: 0,
+              max: (_limitStops.length - 1).toDouble(),
+              divisions: _limitStops.length - 1,
+              onChanged: (v) =>
+                  setState(() => _draftLimitMinutes = _limitStops[v.round()]),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.only(right: 4),
@@ -403,10 +445,10 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
                   : _saveDailyLimit,
               child: Text(
                 widget.isInitialSetup
-                    ? 'Set daily limit'
+                    ? _t('l16b_set_daily_limit')
                     : (_draftIsLoosening
-                        ? 'Hold to increase'
-                        : 'Save daily limit'),
+                        ? _t('l16b_hold_to_increase')
+                        : _t('l16b_save_daily_limit')),
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
             ),
@@ -432,7 +474,7 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Settings',
+            _t('side_menu_settings'),
             style: AppTypography.overline.copyWith(
               fontSize: 11,
               color: AppColors.tertiaryLabel,
@@ -442,9 +484,7 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Increasing the daily limit and removing an entry from the '
-            'block list are intentionally slow: each requires a 20-second '
-            'hold plus a final confirmation. Tightening the limit is free.',
+            _t('l16b_block_settings_note'),
             style: AppTypography.footnote.copyWith(
               color: AppColors.secondaryLabel,
               height: 1.35,
@@ -459,7 +499,7 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
               borderRadius: BorderRadius.circular(14),
               onPressed: _handleRemove,
               child: Text(
-                'Remove from block list',
+                _t('l16_remove_from_block_list'),
                 style: TextStyle(
                   color: AppColors.primaryOrange,
                   fontWeight: FontWeight.w700,
@@ -486,8 +526,31 @@ class _ManageBlockedItemSheetState extends State<ManageBlockedItemSheet> {
         n.startsWith('selected app ');
   }
 
+  /// Non-linear daily-limit stops (minutes). Fine at the low end so 5/10/15 are
+  /// easy to hit, ~1 h in the middle, coarse at the top (3 h 30 → 4 h) because
+  /// nobody sets 3 h 50. The slider maps its index onto this list.
+  static const List<int> _limitStops = [
+    0, 5, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180, 210, 240,
+  ];
+
+  /// Nearest stop index for an arbitrary minute value (existing entries may not
+  /// sit exactly on a stop).
+  int _nearestLimitStopIndex(int minutes) {
+    var best = 0;
+    var bestDist = 1 << 30;
+    for (var i = 0; i < _limitStops.length; i++) {
+      final d = (_limitStops[i] - minutes).abs();
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
   String _humanMinutes(int minutes) {
-    if (minutes <= 0) return 'No limit';
+    // 0 is "always blocked" everywhere else in this sheet, not "no limit".
+    if (minutes <= 0) return _t('screen_time_always_blocked');
     if (minutes < 60) return '$minutes min';
     final hours = minutes ~/ 60;
     final remaining = minutes % 60;
@@ -554,6 +617,11 @@ class _HoldCountdownDialogState extends State<_HoldCountdownDialog> {
   @override
   Widget build(BuildContext context) {
     final progress = (_holdSeconds - _secondsLeft) / _holdSeconds;
+    final isFr = context
+        .read<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
     return CupertinoAlertDialog(
       title: Text(widget.title),
       content: Padding(
@@ -600,7 +668,9 @@ class _HoldCountdownDialogState extends State<_HoldCountdownDialog> {
                     ),
                     Text(
                       _isHolding
-                          ? 'Hold… $_secondsLeft s'
+                          ? (isFr
+                                ? 'Maintiens… $_secondsLeft s'
+                                : 'Hold… $_secondsLeft s')
                           : widget.ctaLabel,
                       style: TextStyle(
                         color: AppColors.primaryOrange,
@@ -615,8 +685,10 @@ class _HoldCountdownDialogState extends State<_HoldCountdownDialog> {
             const SizedBox(height: 6),
             Text(
               _isHolding
-                  ? 'Release to cancel.'
-                  : 'Press and hold the button for 20 seconds.',
+                  ? (isFr ? 'Relâche pour annuler.' : 'Release to cancel.')
+                  : (isFr
+                        ? 'Appuie et maintiens le bouton pendant 20 secondes.'
+                        : 'Press and hold the button for 20 seconds.'),
               style: TextStyle(
                 fontSize: 11,
                 color: AppColors.tertiaryLabel,
@@ -628,7 +700,7 @@ class _HoldCountdownDialogState extends State<_HoldCountdownDialog> {
       ),
       actions: [
         CupertinoDialogAction(
-          child: const Text('Cancel'),
+          child: Text(isFr ? 'Annuler' : 'Cancel'),
           onPressed: () {
             _cancelHold();
             Navigator.of(context).pop(false);

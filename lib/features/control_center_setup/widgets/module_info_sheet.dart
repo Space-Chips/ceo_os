@@ -1,12 +1,15 @@
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
+import 'package:provider/provider.dart';
 
-import '../../../components/glass_card.dart';
 import '../../../components/liquid_button.dart';
+import '../../../components/narrator_language_toggle.dart';
+import '../../../core/providers/language_provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../control_center_setup_models.dart';
+import 'module_demos.dart';
 
 class ModuleInfoSheet extends StatefulWidget {
   final ControlCenterModuleItem module;
@@ -24,22 +27,11 @@ class ModuleInfoSheet extends StatefulWidget {
   State<ModuleInfoSheet> createState() => _ModuleInfoSheetState();
 }
 
-class _ModuleInfoSheetState extends State<ModuleInfoSheet>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 3400),
-  )..repeat();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
+class _ModuleInfoSheetState extends State<ModuleInfoSheet> {
   @override
   Widget build(BuildContext context) {
     final module = widget.module;
+    final isFr = NarratorLanguageToggle.watch(context);
     return SafeArea(
       top: false,
       child: Padding(
@@ -49,6 +41,8 @@ class _ModuleInfoSheetState extends State<ModuleInfoSheet>
           child: BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
             child: Container(
+              // The demo is the point of this sheet: give it the screen.
+              height: MediaQuery.of(context).size.height * 0.9,
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
@@ -64,7 +58,6 @@ class _ModuleInfoSheetState extends State<ModuleInfoSheet>
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
@@ -91,25 +84,23 @@ class _ModuleInfoSheetState extends State<ModuleInfoSheet>
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                module.title,
+                                module.localizedTitle(
+                                  context.watch<LanguageProvider>(),
+                                ),
                                 style: AppTypography.title3.copyWith(
                                   color: AppColors.label,
                                   fontWeight: FontWeight.w800,
                                 ),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                module.subtitle,
-                                style: AppTypography.footnote.copyWith(
-                                  color: AppColors.secondaryLabel.withValues(
-                                    alpha: 0.72,
-                                  ),
-                                  height: 1.25,
-                                ),
-                              ),
                             ],
                           ),
                         ),
+                        // The demo inside this sheet narrates itself, and the
+                        // sheet covers the setup screen's own toggle — so the
+                        // way out of the wrong language has to be here too,
+                        // reachable while the demo is still playing.
+                        const NarratorLanguageToggle(),
+                        const SizedBox(width: 4),
                         GestureDetector(
                           onTap: () => Navigator.of(context).pop(),
                           child: Container(
@@ -132,33 +123,19 @@ class _ModuleInfoSheetState extends State<ModuleInfoSheet>
                       ],
                     ),
                     const SizedBox(height: 16),
-                    SizedBox(
-                      height: 160,
-                      child: _ModuleMiniAnimation(
-                        module: module.module,
-                        animation: _controller,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      'En bref',
-                      style: AppTypography.overline.copyWith(
-                        fontSize: 11,
-                        letterSpacing: 2,
-                        color: AppColors.secondaryLabel.withValues(alpha: 0.5),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      module.subtitle,
-                      style: AppTypography.body.copyWith(
-                        color: AppColors.label,
-                        height: 1.35,
-                      ),
+                    Expanded(
+                      child: switch (module.module) {
+                        MainModule.todo => TasksDemo(isFr: isFr),
+                        MainModule.habits => HabitsDemo(isFr: isFr),
+                        MainModule.schedule => ScheduleDemo(isFr: isFr),
+                        MainModule.screenTime => ScreenTimeDemo(isFr: isFr),
+                      },
                     ),
                     const SizedBox(height: 16),
                     LiquidButton(
-                      label: widget.canAdd ? 'Ajouter' : 'Ajouté',
+                      label: widget.canAdd
+                          ? (isFr ? 'Ajouter' : 'Add')
+                          : (isFr ? 'Ajouté' : 'Added'),
                       onPressed: widget.canAdd
                           ? () {
                               widget.onAdd();
@@ -168,7 +145,7 @@ class _ModuleInfoSheetState extends State<ModuleInfoSheet>
                     ),
                     const SizedBox(height: 10),
                     _SheetSecondaryButton(
-                      label: 'Fermer',
+                      label: isFr ? 'Fermer' : 'Close',
                       onTap: () => Navigator.of(context).pop(),
                     ),
                   ],
@@ -207,149 +184,6 @@ class _SheetSecondaryButton extends StatelessWidget {
             fontWeight: FontWeight.w700,
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _ModuleMiniAnimation extends StatelessWidget {
-  final MainModule module;
-  final Animation<double> animation;
-
-  const _ModuleMiniAnimation({required this.module, required this.animation});
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: animation,
-      builder: (context, _) {
-        final t = animation.value;
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: GlassCard(
-                level: GlassCardLevel.subtle,
-                padding: const EdgeInsets.all(14),
-                borderRadius: 20,
-                border: Border.all(color: AppColors.border),
-                gradientColors: [
-                  AppColors.cardBackgroundAlt,
-                  AppColors.cardBase,
-                ],
-                child: _buildScene(t),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildScene(double t) {
-    switch (module) {
-      case MainModule.screenTime:
-        return _threeBeat(
-          t,
-          a: 'App',
-          b: 'Limite',
-          c: 'Blocage',
-          iconA: CupertinoIcons.app_fill,
-          iconB: CupertinoIcons.timer,
-          iconC: CupertinoIcons.lock_fill,
-        );
-      case MainModule.schedule:
-        return _threeBeat(
-          t,
-          a: 'Planning',
-          b: 'Plage',
-          c: 'Règle active',
-          iconA: CupertinoIcons.calendar,
-          iconB: CupertinoIcons.clock_fill,
-          iconC: CupertinoIcons.checkmark_seal_fill,
-        );
-      case MainModule.habits:
-        return _threeBeat(
-          t,
-          a: 'Habitude',
-          b: 'Check',
-          c: 'Streak +1',
-          iconA: CupertinoIcons.flame_fill,
-          iconB: CupertinoIcons.checkmark_circle_fill,
-          iconC: CupertinoIcons.arrow_up_right_circle_fill,
-        );
-      case MainModule.todo:
-        return _threeBeat(
-          t,
-          a: 'Tâche',
-          b: 'Fait',
-          c: 'Action',
-          iconA: CupertinoIcons.list_bullet,
-          iconB: CupertinoIcons.check_mark_circled_solid,
-          iconC: CupertinoIcons.bolt_fill,
-        );
-    }
-  }
-
-  Widget _threeBeat(
-    double t, {
-    required String a,
-    required String b,
-    required String c,
-    required IconData iconA,
-    required IconData iconB,
-    required IconData iconC,
-  }) {
-    final beat = (t * 3) % 3;
-    final showA = beat < 1.1;
-    final showB = beat >= 0.7 && beat < 2.1;
-    final showC = beat >= 1.7;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _miniRow(label: a, icon: iconA, active: showA),
-        const SizedBox(height: 10),
-        _miniRow(label: b, icon: iconB, active: showB),
-        const SizedBox(height: 10),
-        _miniRow(label: c, icon: iconC, active: showC, strong: true),
-      ],
-    );
-  }
-
-  Widget _miniRow({
-    required String label,
-    required IconData icon,
-    required bool active,
-    bool strong = false,
-  }) {
-    return AnimatedOpacity(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      opacity: active ? 1 : 0.25,
-      child: Row(
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              color: AppColors.white.withValues(alpha: strong ? 0.08 : 0.05),
-              border: Border.all(color: AppColors.white.withValues(alpha: 0.08)),
-            ),
-            child: Icon(
-              icon,
-              size: 18,
-              color: strong ? AppColors.accentIcon : AppColors.secondaryLabel,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            label,
-            style: AppTypography.footnote.copyWith(
-              color: strong ? AppColors.label : AppColors.secondaryLabel,
-              fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
-            ),
-          ),
-        ],
       ),
     );
   }

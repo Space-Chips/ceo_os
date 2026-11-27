@@ -50,14 +50,17 @@ class TodoWidgetSquareView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('To‑Do', style: WidgetDesignTokens.title),
+          Text(language.t('tasks'), style: WidgetDesignTokens.title),
           const SizedBox(height: 4),
           Text(
             "${language.t('today')} · $remaining ${language.t('widget_remaining')}",
             style: WidgetDesignTokens.subtitle,
           ),
           const SizedBox(height: 12),
-          Text('YOUR PRIORITIES', style: WidgetDesignTokens.section),
+          Text(
+            language.t('tasks_your_priorities').toUpperCase(),
+            style: WidgetDesignTokens.section,
+          ),
           const SizedBox(height: 8),
           if (items.isEmpty)
             Expanded(
@@ -74,7 +77,11 @@ class TodoWidgetSquareView extends StatelessWidget {
             )
           else ...[
             for (var i = 0; i < items.length; i++) ...[
-              _TodoRow(index: i + 1, task: items[i]),
+              _TodoRow(
+                index: i + 1,
+                task: items[i],
+                isFr: language.languageCode == 'fr',
+              ),
               if (i != items.length - 1) const SizedBox(height: 8),
             ],
             if (remaining > 3) ...[
@@ -94,15 +101,16 @@ class TodoWidgetSquareView extends StatelessWidget {
 class _TodoRow extends StatelessWidget {
   final int index;
   final ParetoTask task;
+  final bool isFr;
 
-  const _TodoRow({required this.index, required this.task});
+  const _TodoRow({required this.index, required this.task, required this.isFr});
 
   @override
   Widget build(BuildContext context) {
     final importance = task.importanceLevel ?? task.impactLevel;
     final cardStyle = TaskImportanceTheme.card(importance);
     final badge = cardStyle.badge;
-    final badgeLabel = TaskImportanceTheme.detailLabel(importance);
+    final badgeLabel = TaskImportanceTheme.detailLabel(importance, isFr: isFr);
     final duration = (task.timeDuration ?? '').trim();
 
     return Container(
@@ -1049,128 +1057,6 @@ class WidgetActionButton extends StatelessWidget {
                 ),
               ],
             ),
-    );
-  }
-}
-
-class FocusWidgetSquareView extends StatelessWidget {
-  final LanguageProvider language;
-  final int durationMinutes;
-
-  const FocusWidgetSquareView({
-    super.key,
-    required this.language,
-    required this.durationMinutes,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return WidgetRoot(
-      padding: WidgetDesignTokens.padSquare,
-      decorationOverride: BoxDecoration(
-        borderRadius: BorderRadius.circular(WidgetDesignTokens.radiusOuter),
-        gradient: WidgetDesignTokens.focusGradient,
-        border: Border.all(
-          color: AppColors.borderStrong.withValues(alpha: 0.85),
-          width: 1,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Focus',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: WidgetDesignTokens.title.copyWith(fontSize: 22),
-          ),
-          const Spacer(),
-          Center(
-            child: FractionallySizedBox(
-              widthFactor: 0.78,
-              child: _ActionPill(
-                icon: CupertinoIcons.play_fill,
-                title: 'Start',
-                subtitle: '$durationMinutes min',
-                variant: WidgetActionVariant.focus,
-              ),
-            ),
-          ),
-          const Spacer(),
-        ],
-      ),
-    );
-  }
-}
-
-class FocusWidgetRectangularView extends StatelessWidget {
-  final LanguageProvider language;
-  final int durationMinutes;
-
-  const FocusWidgetRectangularView({
-    super.key,
-    required this.language,
-    required this.durationMinutes,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return WidgetRoot(
-      padding: WidgetDesignTokens.padRect,
-      decorationOverride: BoxDecoration(
-        borderRadius: BorderRadius.circular(WidgetDesignTokens.radiusOuter),
-        gradient: WidgetDesignTokens.focusGradient,
-        border: Border.all(
-          color: AppColors.borderStrong.withValues(alpha: 0.85),
-          width: 1,
-        ),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Focus',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: WidgetDesignTokens.title.copyWith(fontSize: 28),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  language.t('widget_focus_subtitle'),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: WidgetDesignTokens.subtitle.copyWith(fontSize: 15),
-                ),
-                const Spacer(),
-                Text(
-                  '$durationMinutes min',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.largeTitle.copyWith(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w800,
-                    color: WidgetDesignTokens.primaryText,
-                    height: 1,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 18),
-          SizedBox(
-            width: 138,
-            child: WidgetActionButton(
-              icon: CupertinoIcons.play_fill,
-              title: 'Start',
-              subtitle: '$durationMinutes min',
-              variant: WidgetActionVariant.focus,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

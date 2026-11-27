@@ -1,30 +1,38 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
+
+import '../first_run/widgets/first_run_beacon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:go_router/go_router.dart';
+import '../../core/access/screen_time_home.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../components/components.dart';
+import '../../components/usage_access_reason.dart';
 import '../../core/models/settings_models.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/theme_provider.dart';
 import '../../core/repositories/feature_repository.dart';
+import '../../core/services/blocked_apps_service.dart';
 import '../../core/services/classic_blocking_coordinator.dart';
 import '../../core/services/classic_blocking_local_store.dart';
-import '../../core/services/focus_service.dart';
+import '../../core/services/picker_chrome.dart';
+import '../../core/services/screen_time_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
-import '../../core/utils/android_protection_disclosure.dart';
+import '../../core/utils/app_logger.dart';
 import '../../core/utils/domain_utils.dart';
+import '../control_center_setup/control_center_setup_store.dart';
+import '../control_center_setup/onboarding_traps.dart';
 import '../../components/ambient_backdrop.dart';
 import '../../components/blocked_token_views.dart';
-import '../../components/glass_card.dart';
-import '../../components/liquid_button.dart';
+import '../../components/skeleton.dart';
 import 'manage_blocked_item_sheet.dart';
-import '../focus/app_selection_sheet.dart';
+import '../screen_time_manager/widgets/app_selection_sheet.dart';
 
 class ScreenTimeScreen extends StatefulWidget {
   final String? initialSection;
@@ -35,7 +43,8 @@ class ScreenTimeScreen extends StatefulWidget {
   State<ScreenTimeScreen> createState() => _ScreenTimeScreenState();
 }
 
-class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
+class _ScreenTimeScreenState extends State<ScreenTimeScreen>
+    with WidgetsBindingObserver {
   static const List<String> _websiteSuggestions = [
     'youtube.com',
     'tiktok.com',
@@ -56,209 +65,16 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     'bing.com',
     'duckduckgo.com',
   ];
-  static const List<_IosAppSuggestion> _iosAppSuggestions = [
-    _IosAppSuggestion(
-      label: 'Safari',
-      bundleIdentifier: 'com.apple.mobilesafari',
-      keywords: ['browser', 'web'],
-    ),
-    _IosAppSuggestion(
-      label: 'YouTube',
-      bundleIdentifier: 'com.google.ios.youtube',
-      keywords: ['video', 'google'],
-    ),
-    _IosAppSuggestion(
-      label: 'Instagram',
-      bundleIdentifier: 'com.burbn.instagram',
-      keywords: ['social', 'meta'],
-    ),
-    _IosAppSuggestion(
-      label: 'TikTok',
-      bundleIdentifier: 'com.zhiliaoapp.musically',
-      keywords: ['social', 'video'],
-    ),
-    _IosAppSuggestion(
-      label: 'X',
-      bundleIdentifier: 'com.atebits.Tweetie2',
-      keywords: ['twitter', 'social'],
-    ),
-    _IosAppSuggestion(
-      label: 'Reddit',
-      bundleIdentifier: 'com.reddit.Reddit',
-      keywords: ['social', 'forum'],
-    ),
-    _IosAppSuggestion(
-      label: 'Discord',
-      bundleIdentifier: 'com.hammerandchisel.discord',
-      keywords: ['chat', 'social'],
-    ),
-    _IosAppSuggestion(
-      label: 'Facebook',
-      bundleIdentifier: 'com.facebook.Facebook',
-      keywords: ['social', 'meta'],
-    ),
-    _IosAppSuggestion(
-      label: 'Messenger',
-      bundleIdentifier: 'com.facebook.Messenger',
-      keywords: ['chat', 'meta'],
-    ),
-    _IosAppSuggestion(
-      label: 'Snapchat',
-      bundleIdentifier: 'com.toyopagroup.picaboo',
-      keywords: ['social', 'chat'],
-    ),
-    _IosAppSuggestion(
-      label: 'WhatsApp',
-      bundleIdentifier: 'net.whatsapp.WhatsApp',
-      keywords: ['chat', 'meta'],
-    ),
-    _IosAppSuggestion(
-      label: 'Telegram',
-      bundleIdentifier: 'ph.telegra.Telegraph',
-      keywords: ['chat', 'messages'],
-    ),
-    _IosAppSuggestion(
-      label: 'Spotify',
-      bundleIdentifier: 'com.spotify.client',
-      keywords: ['music', 'audio'],
-    ),
-    _IosAppSuggestion(
-      label: 'Netflix',
-      bundleIdentifier: 'com.netflix.Netflix',
-      keywords: ['video', 'streaming'],
-    ),
-    _IosAppSuggestion(
-      label: 'Prime Video',
-      bundleIdentifier: 'com.amazon.aiv.AIVApp',
-      keywords: ['video', 'streaming'],
-    ),
-    _IosAppSuggestion(
-      label: 'Twitch',
-      bundleIdentifier: 'tv.twitch',
-      keywords: ['video', 'streaming'],
-    ),
-    _IosAppSuggestion(
-      label: 'Pinterest',
-      bundleIdentifier: 'pinterest',
-      keywords: ['social', 'images'],
-    ),
-    _IosAppSuggestion(
-      label: 'LinkedIn',
-      bundleIdentifier: 'com.linkedin.LinkedIn',
-      keywords: ['social', 'work'],
-    ),
-    _IosAppSuggestion(
-      label: 'Google',
-      bundleIdentifier: 'com.google.GoogleMobile',
-      keywords: ['search', 'web'],
-    ),
-    _IosAppSuggestion(
-      label: 'Google Chrome',
-      bundleIdentifier: 'com.google.chrome.ios',
-      keywords: ['browser', 'google'],
-    ),
-    _IosAppSuggestion(
-      label: 'Google Drive',
-      bundleIdentifier: 'com.google.Drive',
-      keywords: ['goo', 'google', 'storage'],
-    ),
-    _IosAppSuggestion(
-      label: 'Google Photos',
-      bundleIdentifier: 'com.google.Photos',
-      keywords: ['goo', 'google', 'images'],
-    ),
-    _IosAppSuggestion(
-      label: 'Gmail',
-      bundleIdentifier: 'com.google.Gmail',
-      keywords: ['mail', 'google'],
-    ),
-    _IosAppSuggestion(
-      label: 'Google Maps',
-      bundleIdentifier: 'com.google.Maps',
-      keywords: ['maps', 'google'],
-    ),
-    _IosAppSuggestion(
-      label: 'Google Docs',
-      bundleIdentifier: 'com.google.Docs',
-      keywords: ['google', 'docs'],
-    ),
-    _IosAppSuggestion(
-      label: 'Google Sheets',
-      bundleIdentifier: 'com.google.Sheets',
-      keywords: ['google', 'sheets'],
-    ),
-    _IosAppSuggestion(
-      label: 'Google Meet',
-      bundleIdentifier: 'com.google.Tachyon',
-      keywords: ['google', 'meet', 'video'],
-    ),
-    _IosAppSuggestion(
-      label: 'Messages',
-      bundleIdentifier: 'com.apple.MobileSMS',
-      keywords: ['sms', 'chat', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Mail',
-      bundleIdentifier: 'com.apple.mobilemail',
-      keywords: ['email', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Phone',
-      bundleIdentifier: 'com.apple.mobilephone',
-      keywords: ['call', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'FaceTime',
-      bundleIdentifier: 'com.apple.facetime',
-      keywords: ['call', 'video', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Photos',
-      bundleIdentifier: 'com.apple.mobileslideshow',
-      keywords: ['images', 'gallery', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Camera',
-      bundleIdentifier: 'com.apple.camera',
-      keywords: ['photo', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Clock',
-      bundleIdentifier: 'com.apple.mobiletimer',
-      keywords: ['alarm', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Calendar',
-      bundleIdentifier: 'com.apple.mobilecal',
-      keywords: ['agenda', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Files',
-      bundleIdentifier: 'com.apple.DocumentsApp',
-      keywords: ['documents', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Notes',
-      bundleIdentifier: 'com.apple.mobilenotes',
-      keywords: ['notes', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Maps',
-      bundleIdentifier: 'com.apple.Maps',
-      keywords: ['maps', 'apple'],
-    ),
-    _IosAppSuggestion(
-      label: 'Settings',
-      bundleIdentifier: 'com.apple.Preferences',
-      keywords: ['config', 'apple'],
-    ),
-  ];
   final FeatureRepository _repo = FeatureRepository();
-  final FocusService _focusService = FocusService();
+  final ScreenTimeService _screenTimeService = ScreenTimeService();
   final ClassicBlockingLocalStore _classicLocalStore =
       ClassicBlockingLocalStore();
   final ClassicBlockingCoordinator _classicCoordinator =
       ClassicBlockingCoordinator();
+  final BlockedAppsService _blockedAppsService = BlockedAppsService();
+  // Today's time as the native side counts it: the time-left hints on Android read it.
+  AndroidTodayUsage _todayUsage = AndroidTodayUsage.empty;
+  Timer? _todayUsageTimer;
   final TextEditingController _siteCtrl = TextEditingController();
   final TextEditingController _appCtrl = TextEditingController();
   final GlobalKey _accessSectionKey = GlobalKey();
@@ -274,13 +90,24 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
   Map<String, ClassicBlockBinding> _appBindings = const {};
   Map<String, ClassicBlockBinding> _websiteBindings = const {};
   bool _adultContentShieldEnabled = false;
-  FocusProtectionStatus _protectionStatus = FocusProtectionStatus.unknown;
-  FocusPermissionState _accessibilityState = FocusPermissionState.unknown;
   FocusPermissionState _usageAccessState = FocusPermissionState.unknown;
 
-  bool _loading = true;
-  bool _saving = false;
-  bool _showAddApp = false;
+  /// A change is being saved: the controls that start another one wait.
+  bool get _saving => _pendingChanges > 0;
+
+  /// Changes asked for and not saved yet, the one being saved included.
+  int _pendingChanges = 0;
+
+  /// The last change in line: each change starts when the one before it ends.
+  Future<void> _lastChange = Future.value();
+
+  /// The lists have been read once. Until then the page shows its skeleton; a
+  /// reload after that (the refresh button, a change saved) keeps the lists on
+  /// screen.
+  bool _hasLoaded = false;
+
+  /// The traps picked in the onboarding, by id. Read once when the screen opens.
+  List<String> _trapIds = const [];
   bool _showAddWebsite = false;
   bool _didJumpToInitialSection = false;
 
@@ -298,111 +125,106 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _takeDeviceCopy();
     _load();
+    _loadTraps();
+    if (_isAndroid) {
+      unawaited(_refreshTodayUsage());
+      _todayUsageTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) => unawaited(_refreshTodayUsage()),
+      );
+    }
   }
 
-  Future<void> _addBlockedIosWebsitesFromPicker() async {
-    if (_saving || !Platform.isIOS) return;
-
-    final authorized = await _focusService.isAuthorized();
-    if (!authorized) {
-      final granted = await _focusService.requestPermissions();
-      if (!granted) {
-        await _showNotice(
-          title: _t('screen_time_permissions_required'),
-          message: _t('screen_time_permissions_required_websites_message'),
-        );
-        return;
-      }
-    }
-
-    final selections = await _focusService
-        .openFamilyActivityWebsitePickerWithMetadata();
-    final picked = (selections ?? [])
-        .where((item) => item.payload.trim().isNotEmpty)
-        .toList(growable: false);
-    if (picked.isEmpty) {
-      await _showNotice(
-        title: _t('screen_time_no_website_selected'),
-        message: _t('screen_time_no_website_selected_message'),
-      );
+  /// What is blocked, as the device holds it, on the first frame (L39). On
+  /// iPhone the device is the only copy; [_load] then names the apps and pushes
+  /// the blocks to the system behind it.
+  void _takeDeviceCopy() {
+    final apps = _repo.peekBlockedApps();
+    final websites = _repo.peekBlockedWebsites();
+    final rests = _repo.peekRestPeriods();
+    final appBindings = _classicLocalStore.peekAppBindings();
+    final websiteBindings = _classicLocalStore.peekWebsiteBindings();
+    if (apps == null ||
+        websites == null ||
+        rests == null ||
+        appBindings == null ||
+        websiteBindings == null) {
       return;
     }
+    final sites = _splitShield(websites);
+    _showLists(
+      apps: apps,
+      plainSites: sites.plain,
+      adultShield: sites.adultShield,
+      appBindings: appBindings,
+      websiteBindings: websiteBindings,
+    );
+    _restPeriods = rests;
+    _hasLoaded = true;
+  }
 
-    final websiteBindings = await _classicLocalStore.loadWebsiteBindings();
-    final newlyCreatedIds = <String>[];
-
-    await _runMutation(() async {
-      final existingPayloads = _blockedWebsites
-          .map((site) => websiteBindings[site.id]?.nativePayload?.trim())
-          .whereType<String>()
-          .where((payload) => payload.isNotEmpty)
-          .toSet();
-      final existingDomains = <String>{
-        for (final site in _blockedWebsites)
-          if ((site.urlDomain ?? '').trim().isNotEmpty)
-            (site.urlDomain ?? '').trim().toLowerCase(),
-        for (final binding in websiteBindings.values)
-          if ((binding.nativeIdentifier ?? '').trim().isNotEmpty)
-            (binding.nativeIdentifier ?? '').trim().toLowerCase(),
-      };
-      for (final selected in picked) {
-        final payload = selected.payload.trim();
-        if (payload.isEmpty || existingPayloads.contains(payload)) continue;
-        var resolved = selected.domain?.trim();
-        if (resolved == null || resolved.isEmpty) {
-          resolved = (await _focusService.describeWebsiteSelectionPayload(
-            payload,
-          ))?.domain?.trim();
-        }
-        final domain = (resolved != null && resolved.isNotEmpty)
-            ? normalizeDomainInput(resolved) ?? resolved.toLowerCase()
-            : null;
-        final normalizedDomain = domain?.trim().toLowerCase();
-        if (normalizedDomain != null &&
-            normalizedDomain.isNotEmpty &&
-            existingDomains.contains(normalizedDomain)) {
-          continue;
-        }
-        final label =
-            domain ??
-            'selected-website-${DateTime.now().microsecondsSinceEpoch}';
-        final record = await _repo.createBlockedWebsiteRecord(label);
-        if (record == null) continue;
-        await _classicLocalStore.saveWebsiteBinding(
-          rowId: record.id,
-          nativeIdentifier: domain,
-          nativePayload: payload,
-        );
-        existingPayloads.add(payload);
-        if (normalizedDomain != null && normalizedDomain.isNotEmpty) {
-          existingDomains.add(normalizedDomain);
-        }
-        newlyCreatedIds.add(record.id);
-      }
-    });
-
-    // Same UX as apps: send the user straight to the daily-limit picker
-    // for each freshly added site.
-    for (final id in newlyCreatedIds) {
-      if (!mounted) break;
-      BlockedWebsite? site;
-      for (final s in _blockedWebsites) {
-        if (s.id == id) {
-          site = s;
-          break;
-        }
-      }
-      if (site == null) continue;
-      await _openManageBlockedWebsite(site, isInitialSetup: true);
+  /// Back from the Settings the Android permission cards send the user to: the
+  /// switch may have changed, so the three states are read again.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshAndroidPermissions());
+      unawaited(_refreshTodayUsage());
     }
   }
 
-  bool get _usesModernBlockingLayout => true;
+  Future<void> _refreshTodayUsage() async {
+    if (!_isAndroid || !mounted) return;
+    final usage = await _screenTimeService.getTodayUsage();
+    if (mounted) setState(() => _todayUsage = usage);
+  }
 
-  Future<void> _setAdultContentShieldEnabled(bool enabled) {
-    if (_saving) return Future.value();
-    return _runMutation(() => _repo.setAdultContentShieldEnabled(enabled));
+  Future<void> _refreshAndroidPermissions() async {
+    if (!_isAndroid || !mounted) return;
+    final usageAccess =
+        await _screenTimeService.getUsageAccessPermissionState();
+    if (!mounted) return;
+    setState(() {
+      _usageAccessState = usageAccess;
+    });
+  }
+
+  /// The traps are read once: nothing on this screen changes them.
+  Future<void> _loadTraps() async {
+    try {
+      final store = await ControlCenterSetupStore.create();
+      final choices = await store.loadChoices();
+      if (!mounted) return;
+      setState(() => _trapIds = choices.trapIds);
+    } catch (error) {
+      AppLogger.warning('Could not read the traps for the blocked list. $error');
+    }
+  }
+
+  /// The names of the picked traps, as the blocked list spells them out.
+  String get _trapNames => [
+    for (final id in _trapIds) ?OnboardingTraps.byId(id)?.name,
+  ].join(', ');
+
+  Future<void> _setAdultContentShieldEnabled(bool enabled) async {
+    if (_saving) return;
+    // Turning the shield ON is one tap. Turning it OFF goes through the same
+    // two-step flow as removing a blocked app or site: the whole point of this
+    // protection is to outlast the impulse that wants it gone, and a switch
+    // that flips back instantly protects nobody.
+    if (enabled) {
+      await _runMutation(() => _repo.setAdultContentShieldEnabled(true));
+      return;
+    }
+    await _confirmRemoveBlockedItem(
+      label: _t('l16_porn_blocker'),
+      onConfirm: () {
+        _runMutation(() => _repo.setAdultContentShieldEnabled(false));
+      },
+    );
   }
 
   void _jumpToInitialSectionIfNeeded() {
@@ -448,82 +270,6 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     }
   }
 
-  Future<void> _handleAccessAction() async {
-    if (_saving) return;
-    if (_protectionStatus.isAuthorized) {
-      await _showNotice(
-        title: _t('screen_time_access_approved'),
-        message: _isAndroid
-            ? _t('screen_time_android_access_approved_message')
-            : _t('screen_time_ios_access_approved_message'),
-      );
-      return;
-    }
-    if (_isAndroid) {
-      final confirmed = await showAndroidProtectionDisclosure(
-        context: context,
-        nextStep: _focusService.getNextAndroidProtectionStep,
-      );
-      if (!confirmed) return;
-    }
-    if (_protectionStatus.shouldOpenSettings) {
-      await _focusService.openSystemSettings();
-    } else {
-      await _focusService.requestPermissions();
-    }
-    await _load();
-  }
-
-  String _permissionStatusLabel(FocusPermissionState state) {
-    switch (state) {
-      case FocusPermissionState.approved:
-        return _t('screen_time_enabled');
-      case FocusPermissionState.denied:
-      case FocusPermissionState.notDetermined:
-      case FocusPermissionState.unknown:
-        return _t('screen_time_allow');
-      case FocusPermissionState.unsupported:
-        return _t('screen_time_unavailable');
-    }
-  }
-
-  String _permissionStatusSubtitle(FocusPermissionState state) {
-    switch (state) {
-      case FocusPermissionState.approved:
-        return _t('screen_time_enabled_on_device');
-      case FocusPermissionState.denied:
-      case FocusPermissionState.notDetermined:
-      case FocusPermissionState.unknown:
-        return _t('screen_time_permission_required');
-      case FocusPermissionState.unsupported:
-        return _t('screen_time_unsupported_on_device');
-    }
-  }
-
-  FocusPermissionState _protectionPermissionState() {
-    if (_protectionStatus.isAuthorized) return FocusPermissionState.approved;
-    if (!_protectionStatus.isSupported) return FocusPermissionState.unsupported;
-    return FocusPermissionState.notDetermined;
-  }
-
-  Future<void> _handleAccessibilityAccess() async {
-    if (_saving) return;
-    if (_accessibilityState == FocusPermissionState.approved) {
-      await _showNotice(
-        title: _t('screen_time_accessibility_enabled'),
-        message: _t('screen_time_accessibility_enabled_message'),
-      );
-      return;
-    }
-    final confirmed = await showAndroidProtectionDisclosure(
-      context: context,
-      nextStep: () async => AndroidProtectionStep.accessibility,
-    );
-    if (!confirmed) return;
-    await _focusService.openAccessibilitySettings();
-    await _load();
-  }
-
   Future<void> _handleUsageAccess() async {
     if (_saving) return;
     if (_usageAccessState == FocusPermissionState.approved) {
@@ -533,17 +279,14 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
       );
       return;
     }
-    final confirmed = await showAndroidProtectionDisclosure(
-      context: context,
-      nextStep: () async => AndroidProtectionStep.usageAccess,
-    );
-    if (!confirmed) return;
-    await _focusService.openUsageAccessSettings();
-    await _load();
+    if (!await confirmUsageAccessReason(context)) return;
+    await _screenTimeService.openUsageAccessSettings();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _todayUsageTimer?.cancel();
     _siteCtrl.dispose();
     _appCtrl.dispose();
     super.dispose();
@@ -555,30 +298,6 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     return _websiteSuggestions
         .where((domain) => domain.contains(needle))
         .toList(growable: false);
-  }
-
-  List<_IosAppSuggestion> _filteredAppSuggestions(String query) {
-    final needle = query.trim().toLowerCase();
-    if (needle.isEmpty) {
-      return _iosAppSuggestions.take(12).toList(growable: false);
-    }
-    final ranked = _iosAppSuggestions
-        .where((item) {
-          final label = item.label.toLowerCase();
-          final bundle = item.bundleIdentifier.toLowerCase();
-          if (label.contains(needle) || bundle.contains(needle)) return true;
-          return item.keywords.any(
-            (keyword) => keyword.toLowerCase().contains(needle),
-          );
-        })
-        .toList(growable: false);
-    ranked.sort((a, b) {
-      final aStarts = a.label.toLowerCase().startsWith(needle) ? 0 : 1;
-      final bStarts = b.label.toLowerCase().startsWith(needle) ? 0 : 1;
-      if (aStarts != bStarts) return aStarts - bStarts;
-      return a.label.compareTo(b.label);
-    });
-    return ranked.take(20).toList(growable: false);
   }
 
   bool _canSubmitWebsiteInput() {
@@ -634,21 +353,32 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     );
   }
 
-  String _colorToArgbHex(Color color) {
-    int channel(double normalized) =>
-        (normalized * 255.0).round().clamp(0, 255);
-    String hex2(int value) => value.toRadixString(16).padLeft(2, '0');
-    return '${hex2(channel(color.a))}${hex2(channel(color.r))}${hex2(channel(color.g))}${hex2(channel(color.b))}'
-        .toUpperCase();
-  }
-
+  /// Whether a stored name is a stand-in rather than a real app name.
+  ///
+  /// This decides whether [_upgradeIosBlockedAppNames] bothers asking the
+  /// system for the real name, so anything it fails to recognise is frozen
+  /// under a placeholder forever — and then announced by the daily-limit
+  /// notification. Placeholders are numbered ("Blocked app 3"), hence the
+  /// trailing-digit strip, and they exist in both locales, hence the French
+  /// entries. A test keeps this list and the translated copy in sync.
   bool _isGenericAppName(String? value) {
-    final normalized = (value ?? '').trim().toLowerCase();
-    return normalized.isEmpty ||
-        normalized == 'unknown app' ||
-        normalized == 'blocked app' ||
-        normalized == 'selected app' ||
-        normalized.startsWith('selected app ');
+    var normalized = (value ?? '').trim().toLowerCase();
+    if (normalized.isEmpty) return true;
+    normalized = normalized
+        .replaceAll(RegExp(r'\s+\d+$'), '')
+        .trim();
+    const generic = {
+      'unknown app',
+      'blocked app',
+      'selected app',
+      'app bloquée',
+      'app inconnue',
+      // The rendered form of a missing translation key, which is what shipped
+      // before those keys existed. Stored names from that build still exist.
+      'screen time blocked app',
+      'screen time unknown app',
+    };
+    return generic.contains(normalized);
   }
 
   String _prettyBundleLabel(String bundleIdentifier) {
@@ -664,11 +394,34 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
   }
 
   String _formatDailyLimit(int minutes) {
-    if (minutes <= 0) return 'Always';
+    if (minutes <= 0) return _t('l16_always');
     if (minutes < 60) return '${minutes}m';
     final h = minutes ~/ 60;
     final r = minutes % 60;
     return r == 0 ? '${h}h' : '${h}h${r.toString().padLeft(2, '0')}';
+  }
+
+  /// What the row says on its right-hand side.
+  ///
+  /// A site with a daily limit is not blocked until that limit is spent, and
+  /// nothing on screen used to say so — the row looked identical whether the
+  /// block was live or still hours away. Showing the time left is what closes
+  /// that gap.
+  String _blockedItemHint({required String entityName, required int limitMinutes,
+      required bool isWebsite, String? nativeSelector}) {
+    if (limitMinutes <= 0) return _t('l16_always');
+    final used = _usedMinutesForEntity(
+      entityName: entityName,
+      isWebsite: isWebsite,
+      nativeSelector: nativeSelector,
+    );
+    final remaining = _remainingMinutes(
+      limitMinutes: limitMinutes,
+      usedMinutes: used,
+    );
+    if (remaining <= 0) return _t('l16_blocked');
+    final left = _formatDailyLimit(remaining);
+    return _t('l16_time_left').replaceAll('{time}', left);
   }
 
   String _displayNameForBlockedWebsite(BlockedWebsite site) {
@@ -678,10 +431,16 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     }
     final binding = _websiteBindings[site.id]?.nativeIdentifier?.trim();
     if (binding != null && binding.isNotEmpty) return binding;
-    return 'Selected website';
+    return _t('l16_selected_website');
   }
 
+  /// A category row is named after the category, in the language now on screen.
+  String _categoryName(String key) => _t(androidBlockCategoryLabelKeys[key] ?? key);
+
   String _displayNameForBlockedApp(BlockedApp app) {
+    final selector = _appBindings[app.id]?.nativeIdentifier?.trim();
+    final categoryKey = selector == null ? null : androidCategoryKeyOf(selector);
+    if (categoryKey != null) return _categoryName(categoryKey);
     final explicit = app.appName?.trim();
     if (explicit != null &&
         explicit.isNotEmpty &&
@@ -716,33 +475,54 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     required List<BlockedApp> apps,
     required List<BlockedWebsite> websites,
     required List<RestPeriod> rests,
+    required bool adultShieldEnabled,
   }) {
     return _classicCoordinator.syncNativeState(
       apps: apps,
       websites: websites,
       restPeriods: rests,
+      adultShieldEnabled: adultShieldEnabled,
     );
   }
 
   Future<void> _openAndroidBlockedAppsEditor() async {
     if (_saving || !_isAndroid) return;
 
+    // Package rows and category rows are told apart by their selector, and each
+    // kind is diffed on its own.
     final currentByPackage = <String, BlockedApp>{};
+    final currentByCategory = <String, BlockedApp>{};
     for (final app in _blockedApps) {
-      final packageName = _appBindings[app.id]?.nativeIdentifier?.trim();
-      if (packageName == null || packageName.isEmpty) continue;
-      currentByPackage.putIfAbsent(packageName, () => app);
+      final selector = _appBindings[app.id]?.nativeIdentifier?.trim();
+      if (selector == null || selector.isEmpty) continue;
+      final categoryKey = androidCategoryKeyOf(selector);
+      if (categoryKey != null) {
+        currentByCategory.putIfAbsent(categoryKey, () => app);
+      } else {
+        currentByPackage.putIfAbsent(selector, () => app);
+      }
     }
+
+    // Until something is blocked, the editor opens with the traps picked in the
+    // onboarding already ticked, and only the ones installed here stay ticked.
+    final fromTraps = currentByPackage.isEmpty && currentByCategory.isEmpty;
+    final initialPackages = fromTraps
+        ? OnboardingTraps.androidPackagesFor(_trapIds)
+        : currentByPackage.keys.toList(growable: false);
 
     final result = await showCupertinoModalPopup<Map<String, dynamic>>(
       context: context,
       builder: (_) => AppSelectionSheet(
-        allowCategories: false,
         returnSelectedApps: true,
         initialQuery: '',
-        initialSelectedPackages: currentByPackage.keys.toList(growable: false),
+        initialSelectedPackages: initialPackages,
+        initialSelectedCategories: currentByCategory.keys.toList(growable: false),
+        installedPreselectionOnly: fromTraps,
       ),
     );
+    final selectedCategories =
+        (result?['categories'] as List?)?.whereType<String>().toSet() ??
+        const <String>{};
     final selectedApps =
         (result?['selected_apps'] as List?)
             ?.whereType<Map<String, dynamic>>()
@@ -763,8 +543,18 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     final toAdd = desiredPackages.difference(currentPackages).toList()..sort();
     final toRemove = currentPackages.difference(desiredPackages).toList()
       ..sort();
+    final currentCategories = currentByCategory.keys.toSet();
+    final categoriesToAdd = selectedCategories.difference(currentCategories).toList()
+      ..sort();
+    final categoriesToRemove = currentCategories.difference(selectedCategories).toList()
+      ..sort();
 
-    if (toAdd.isEmpty && toRemove.isEmpty) return;
+    if (toAdd.isEmpty &&
+        toRemove.isEmpty &&
+        categoriesToAdd.isEmpty &&
+        categoriesToRemove.isEmpty) {
+      return;
+    }
 
     var added = 0;
     var removed = 0;
@@ -772,6 +562,13 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     await _runMutation(() async {
       for (final packageName in toRemove) {
         final app = currentByPackage[packageName];
+        if (app == null) continue;
+        await _repo.deleteBlockedApp(app.id);
+        await _classicLocalStore.removeAppBinding(app.id);
+        removed++;
+      }
+      for (final key in categoriesToRemove) {
+        final app = currentByCategory[key];
         if (app == null) continue;
         await _repo.deleteBlockedApp(app.id);
         await _classicLocalStore.removeAppBinding(app.id);
@@ -785,12 +582,20 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
             (selected['name'] as String?)?.trim().isNotEmpty == true
             ? (selected['name'] as String).trim()
             : packageName;
-        final record = await _repo.createBlockedAppRecord(displayName);
-        if (record == null) continue;
-        await _classicLocalStore.saveAppBinding(
-          rowId: record.id,
+        final record = await _blockedAppsService.create(
+          name: displayName,
           nativeIdentifier: packageName,
         );
+        if (record == null) continue;
+        added++;
+      }
+
+      for (final key in categoriesToAdd) {
+        final record = await _blockedAppsService.create(
+          name: _categoryName(key),
+          nativeIdentifier: '$androidCategorySelectorPrefix$key',
+        );
+        if (record == null) continue;
         added++;
       }
     });
@@ -822,9 +627,9 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     }
 
     if (Platform.isIOS) {
-      final authorized = await _focusService.isAuthorized();
+      final authorized = await _screenTimeService.isAuthorized();
       if (!authorized) {
-        final granted = await _focusService.requestPermissions();
+        final granted = await _screenTimeService.requestPermissions();
         if (!granted) {
           await _showNotice(
             title: _t('screen_time_permissions_required'),
@@ -837,16 +642,17 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
       // each selected app keeps its real display label. The bare
       // `openFamilyActivityPicker()` (List<String>) loses that metadata and
       // falls back to the generic "Selected app" placeholder.
-      final selections =
-          await _focusService.openFamilyActivityPickerWithMetadata();
+      final selections = await _screenTimeService
+          .openFamilyActivityPickerWithMetadata(
+            chrome: PickerChrome.apps(context.read<LanguageProvider>()),
+          );
       final picked = (selections ?? [])
           .where((s) => s.payload.trim().isNotEmpty)
           .toList(growable: false);
       if (picked.isEmpty) {
         await _showNotice(
-          title: 'Selection canceled',
-          message:
-              'Select at least one app in the Apple picker, then tap Done to save your block.',
+          title: _t('l16_selection_canceled'),
+          message: _t('l16_select_app_hint'),
         );
         return;
       }
@@ -863,13 +669,12 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
           final payload = selected.payload.trim();
           if (payload.isEmpty || existingPayloads.contains(payload)) continue;
           final resolvedLabel = _resolvedAppLabel(selected);
-          final record = await _repo.createBlockedAppRecord(resolvedLabel);
-          if (record == null) continue;
-          await _classicLocalStore.saveAppBinding(
-            rowId: record.id,
+          final record = await _blockedAppsService.create(
+            name: resolvedLabel,
             nativeIdentifier: selected.bundleIdentifier,
             nativePayload: payload,
           );
+          if (record == null) continue;
           existingPayloads.add(payload);
           newlyCreatedIds.add(record.id);
         }
@@ -896,202 +701,122 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     return;
   }
 
+  /// Adds the typed (or suggested) site and opens its settings.
+  ///
+  /// One tap, one site: taps that land while the permission is checked are
+  /// dropped here, before [_runMutation] has set [_saving].
   Future<void> _addBlockedWebsite({String? overrideDomain}) async {
-    if (_saving) return;
+    if (_saving || _addingSite) return;
     final value = (overrideDomain ?? _siteCtrl.text).trim();
     if (value.isEmpty) return;
+    _addingSite = true;
+    try {
+      await _addSite(value);
+    } finally {
+      _addingSite = false;
+    }
+  }
 
+  bool _addingSite = false;
+
+  Future<void> _addSite(String value) async {
+    // Websites are typed, not picked.
+    //
+    // iOS used to require a trip through `FamilyActivityPicker` before a site
+    // could be saved — but that picker's website section only lists domains the
+    // system already knows about, and on a fresh device it is **empty**. So the
+    // flow was: type a domain, open a picker with nothing in it, get told the
+    // selection was cancelled, add nothing. It could not succeed.
+    //
+    // No token is needed: the native side already blocks plain domains
+    // (`WebDomain(domain:)` in `AppDelegate.applyEffectiveShield`), fed from the
+    // binding's `nativeIdentifier`. That identifier was never being written
+    // here, which is the second half of why blocking a site did nothing.
     if (Platform.isIOS) {
-      final authorized = await _focusService.isAuthorized();
+      final authorized = await _screenTimeService.isAuthorized();
       if (!authorized) {
-        final granted = await _focusService.requestPermissions();
+        final granted = await _screenTimeService.requestPermissions();
         if (!granted) {
           await _showNotice(
-            title: 'Permissions required',
-            message:
-                'Allow Screen Time / Family Controls first so selected websites can be blocked during your focus sessions on this device.',
+            title: _t('screen_time_permissions_required'),
+            message: _t('l16_permissions_first_message'),
           );
           return;
         }
       }
-      final selection = await _focusService.openFamilyActivityPicker();
-      final payload = _firstNonEmpty(selection);
-      if (payload == null) {
-        await _showNotice(
-          title: 'Selection canceled',
-          message:
-              'Select at least one app or website, then tap Done to save your block.',
-        );
-        return;
-      }
-
-      String? createdId;
-      await _runMutation(() async {
-        final record = await _repo.createBlockedWebsiteRecord(value);
-        if (record == null) return;
-        await _classicLocalStore.saveWebsiteBinding(
-          rowId: record.id,
-          nativePayload: payload,
-        );
-        createdId = record.id;
-      });
-
-      if (createdId != null && mounted) {
-        BlockedWebsite? site;
-        for (final s in _blockedWebsites) {
-          if (s.id == createdId) {
-            site = s;
-            break;
-          }
-        }
-        if (site != null) {
-          await _openManageBlockedWebsite(site, isInitialSetup: true);
-        }
-      }
-    } else {
-      String? createdId;
-      await _runMutation(() async {
-        final record = await _repo.createBlockedWebsiteRecord(value);
-        createdId = record?.id;
-      });
-      if (createdId != null && mounted) {
-        BlockedWebsite? site;
-        for (final s in _blockedWebsites) {
-          if (s.id == createdId) {
-            site = s;
-            break;
-          }
-        }
-        if (site != null) {
-          await _openManageBlockedWebsite(site, isInitialSetup: true);
-        }
-      }
     }
 
+    final normalized = normalizeDomainInput(
+      value,
+      allowedSpecialValues: {FeatureRepository.adultContentShieldMarker},
+    );
+    if (normalized == null) return;
+
+    String? createdId;
+    await _runMutation(() async {
+      final record = await _repo.createBlockedWebsiteRecord(normalized);
+      if (record == null) return;
+      // The domain *is* the binding: it is what reaches the shield.
+      await _classicLocalStore.saveWebsiteBinding(
+        rowId: record.id,
+        nativeIdentifier: normalized,
+      );
+      createdId = record.id;
+    });
+
+    if (createdId == null || !mounted) return;
+    // The site is in the list now: the field closes behind the sheet rather
+    // than after it.
     _siteCtrl.clear();
-    if (mounted) {
-      setState(() => _showAddWebsite = false);
+    setState(() => _showAddWebsite = false);
+    BlockedWebsite? site;
+    for (final s in _blockedWebsites) {
+      if (s.id == createdId) {
+        site = s;
+        break;
+      }
+    }
+    if (site != null) {
+      await _openManageBlockedWebsite(site, isInitialSetup: true);
     }
   }
 
+  /// Reads the lists and shows them, then brings the system in line behind
+  /// them (L43). On iPhone every list is on the device, so the read is
+  /// instant; the shield, which takes the system far longer to rewrite, never
+  /// holds the page up. A change saved as the page closes still reaches the
+  /// shield: only the showing needs the page.
   Future<void> _load() async {
-    if (mounted) {
-      setState(() {
-        _loading = true;
-      });
-    }
-
+    final load = ++_loads;
+    final List<BlockedApp> apps;
+    final List<BlockedWebsite> websites;
+    final List<RestPeriod> rests;
+    final FocusPermissionState usageAccessState;
+    final Map<String, ClassicBlockBinding> appBindings;
+    final Map<String, ClassicBlockBinding> websiteBindings;
+    final List<Map<String, dynamic>> logs;
     try {
       final appsFuture = _repo.getBlockedApps();
       final websitesFuture = _repo.getBlockedWebsites();
       final restFuture = _repo.getRestPeriods();
-      final protectionFuture = _focusService.getProtectionStatus();
-      final accessibilityFuture = _isAndroid
-          ? _focusService.getAccessibilityPermissionState()
-          : Future.value(FocusPermissionState.unknown);
       final usageAccessFuture = _isAndroid
-          ? _focusService.getUsageAccessPermissionState()
+          ? _screenTimeService.getUsageAccessPermissionState()
           : Future.value(FocusPermissionState.unknown);
       final appBindingsFuture = _classicLocalStore.loadAppBindings();
       final websiteBindingsFuture = _classicLocalStore.loadWebsiteBindings();
       final logsFuture = _repo.getScreenTimeLogs(days: 14);
 
-      final apps = await appsFuture;
-      final websites = await websitesFuture;
-      final rests = await restFuture;
-      final protectionStatus = await protectionFuture;
-      final accessibilityState = await accessibilityFuture;
-      final usageAccessState = await usageAccessFuture;
-      final appBindings = await appBindingsFuture;
-      final websiteBindings = await websiteBindingsFuture;
-      final logs = await logsFuture;
-      final upgradedApps = await _upgradeIosBlockedAppNames(
-        apps: apps,
-        appBindings: appBindings,
-      );
-      final upgradedWebsites = await _upgradeIosBlockedWebsiteDomains(
-        websites: websites,
-        websiteBindings: websiteBindings,
-      );
-      var effectiveApps = upgradedApps ?? apps;
-      var effectiveWebsites = upgradedWebsites ?? websites;
-      final filteredWebsites = effectiveWebsites
-          .where(
-            (site) =>
-                (site.urlDomain ?? '').trim() !=
-                FeatureRepository.adultContentShieldMarker,
-          )
-          .toList(growable: false);
-      final syncResult = await _syncClassicNative(
-        apps: effectiveApps,
-        websites: filteredWebsites,
-        rests: rests,
-      );
-      if (!syncResult.syncApplied) {
-        throw StateError(
-          syncResult.failureReason ??
-              'Classic native sync failed while loading Screen Time.',
-        );
-      }
-      final refreshedAppBindings = await _classicLocalStore.loadAppBindings();
-      final refreshedWebsiteBindings = await _classicLocalStore
-          .loadWebsiteBindings();
-      final postSyncUpgradedApps = await _upgradeIosBlockedAppNames(
-        apps: effectiveApps,
-        appBindings: refreshedAppBindings,
-      );
-      if (postSyncUpgradedApps != null) {
-        effectiveApps = postSyncUpgradedApps;
-      }
-      final postSyncUpgradedWebsites = await _upgradeIosBlockedWebsiteDomains(
-        websites: filteredWebsites,
-        websiteBindings: refreshedWebsiteBindings,
-      );
-      if (postSyncUpgradedWebsites != null) {
-        effectiveWebsites = postSyncUpgradedWebsites;
-      }
-      final effectiveFilteredWebsites = effectiveWebsites
-          .where(
-            (site) =>
-                (site.urlDomain ?? '').trim() !=
-                FeatureRepository.adultContentShieldMarker,
-          )
-          .toList(growable: false);
-      final effectiveAdultEnabled = effectiveWebsites.any(
-        (site) =>
-            (site.urlDomain ?? '').trim() ==
-            FeatureRepository.adultContentShieldMarker,
-      );
-      final validAppIds = effectiveApps.map((item) => item.id).toSet();
-
-      if (!mounted) return;
-      setState(() {
-        _blockedApps = effectiveApps;
-        _blockedWebsites = effectiveFilteredWebsites;
-        _restPeriods = rests;
-        _logs = logs;
-        _appBindings = Map<String, ClassicBlockBinding>.fromEntries(
-          refreshedAppBindings.entries.where(
-            (entry) => validAppIds.contains(entry.key),
-          ),
-        );
-        _websiteBindings = Map<String, ClassicBlockBinding>.fromEntries(
-          refreshedWebsiteBindings.entries.where(
-            (entry) =>
-                effectiveFilteredWebsites.any((site) => site.id == entry.key),
-          ),
-        );
-        _adultContentShieldEnabled = effectiveAdultEnabled;
-        _protectionStatus = protectionStatus;
-        _accessibilityState = accessibilityState;
-        _usageAccessState = usageAccessState;
-        _loading = false;
-      });
-      _jumpToInitialSectionIfNeeded();
+      apps = await appsFuture;
+      websites = await websitesFuture;
+      rests = await restFuture;
+      usageAccessState = await usageAccessFuture;
+      appBindings = await appBindingsFuture;
+      websiteBindings = await websiteBindingsFuture;
+      logs = await logsFuture;
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _loading = false;
+        _hasLoaded = true;
       });
       _showNotice(
         title: _t('screen_time_sync_failed'),
@@ -1099,6 +824,142 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
             ? _t('screen_time_sync_failed_android_message')
             : _t('screen_time_sync_failed_ios_message'),
       );
+      return;
+    }
+
+    // A later read has started (the refresh button, a change saved meanwhile):
+    // it shows and pushes the newer lists, and these must not come after them.
+    if (load != _loads) return;
+    final sites = _splitShield(websites);
+    if (mounted) {
+      setState(() {
+        _showLists(
+          apps: apps,
+          plainSites: sites.plain,
+          adultShield: sites.adultShield,
+          appBindings: appBindings,
+          websiteBindings: websiteBindings,
+        );
+        _restPeriods = rests;
+        _logs = logs;
+        _usageAccessState = usageAccessState;
+        _hasLoaded = true;
+      });
+      _jumpToInitialSectionIfNeeded();
+    }
+    // The first-run guide reads blocked apps and sites straight from the
+    // repository, and nothing else would tell it they changed — blocking an
+    // app ticked nothing until the user happened to navigate away.
+    reportFirstRunDataChange();
+    unawaited(
+      _bringSystemInLine(
+        apps: apps,
+        plainSites: sites.plain,
+        adultShield: sites.adultShield,
+        rests: rests,
+      ),
+    );
+  }
+
+  /// Puts these lists on screen, inside a setState or before the first frame,
+  /// with the bindings of the rows still listed.
+  void _showLists({
+    required List<BlockedApp> apps,
+    required List<BlockedWebsite> plainSites,
+    required bool adultShield,
+    required Map<String, ClassicBlockBinding> appBindings,
+    required Map<String, ClassicBlockBinding> websiteBindings,
+  }) {
+    _blockedApps = apps;
+    _blockedWebsites = plainSites;
+    _adultContentShieldEnabled = adultShield;
+    _appBindings = {
+      for (final app in apps)
+        if (appBindings[app.id] != null) app.id: appBindings[app.id]!,
+    };
+    _websiteBindings = {
+      for (final site in plainSites)
+        if (websiteBindings[site.id] != null) site.id: websiteBindings[site.id]!,
+    };
+    _listsShown++;
+  }
+
+  /// The sites as the repository lists them, split into the plain sites and
+  /// the adult shield, which rides in the list as a marker row and is shown by
+  /// its own switch.
+  static ({List<BlockedWebsite> plain, bool adultShield}) _splitShield(
+    List<BlockedWebsite> websites,
+  ) {
+    bool isShield(BlockedWebsite site) =>
+        (site.urlDomain ?? '').trim() ==
+        FeatureRepository.adultContentShieldMarker;
+    return (
+      plain: websites.where((s) => !isShield(s)).toList(growable: false),
+      adultShield: websites.any(isShield),
+    );
+  }
+
+  /// Counts the lists put on screen, so a late answer from the system never
+  /// replaces lists newer than the ones it was asked about.
+  int _listsShown = 0;
+
+  /// Counts the reads started by [_load].
+  int _loads = 0;
+
+  /// Pushes these lists, just read, to the system's shield. Then, if they are
+  /// still the ones on screen, shows what the sync filled in: the tokens it
+  /// derived, and the names and domains the system can now resolve for rows
+  /// that had none.
+  Future<void> _bringSystemInLine({
+    required List<BlockedApp> apps,
+    required List<BlockedWebsite> plainSites,
+    required bool adultShield,
+    required List<RestPeriod> rests,
+  }) async {
+    final shown = _listsShown;
+    try {
+      await _syncClassicNative(
+        apps: apps,
+        websites: plainSites,
+        rests: rests,
+        adultShieldEnabled: adultShield,
+      );
+      if (!mounted || shown != _listsShown) return;
+      final appBindings = await _classicLocalStore.loadAppBindings();
+      final websiteBindings = await _classicLocalStore.loadWebsiteBindings();
+      final namedApps = await _upgradeIosBlockedAppNames(
+        apps: apps,
+        appBindings: appBindings,
+      );
+      final namedSites = await _upgradeIosBlockedWebsiteDomains(
+        websites: plainSites,
+        websiteBindings: websiteBindings,
+      );
+      if (!mounted || shown != _listsShown) return;
+      final namedPlainSites = namedSites == null
+          ? plainSites
+          : _splitShield(namedSites).plain;
+      setState(() {
+        _showLists(
+          apps: namedApps ?? apps,
+          plainSites: namedPlainSites,
+          adultShield: adultShield,
+          appBindings: appBindings,
+          websiteBindings: websiteBindings,
+        );
+      });
+      // A name the system has just resolved goes into the limit
+      // notifications, which read the names the shield was handed.
+      if (namedApps != null || namedSites != null) {
+        await _syncClassicNative(
+          apps: namedApps ?? apps,
+          websites: namedPlainSites,
+          rests: rests,
+          adultShieldEnabled: adultShield,
+        );
+      }
+    } catch (error) {
+      AppLogger.error('Could not bring the Screen Time shield in line.', error);
     }
   }
 
@@ -1115,7 +976,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
       final payload = binding?.nativePayload?.trim();
       if (payload == null || payload.isEmpty) continue;
 
-      final described = await _focusService.describeAppSelectionPayload(
+      final described = await _screenTimeService.describeAppSelectionPayload(
         payload,
       );
       final resolvedName = described?.preferredLabel?.trim();
@@ -1149,7 +1010,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
       if (currentDomain != null && currentDomain.isNotEmpty) continue;
       final payload = websiteBindings[website.id]?.nativePayload?.trim();
       if (payload == null || payload.isEmpty) continue;
-      final described = await _focusService.describeWebsiteSelectionPayload(
+      final described = await _screenTimeService.describeWebsiteSelectionPayload(
         payload,
       );
       final resolved = described?.domain?.trim();
@@ -1164,73 +1025,43 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     return _repo.getBlockedWebsites();
   }
 
-  Future<Map<String, String>> _refreshIosAppCatalog() async {
-    if (!Platform.isIOS) return const {};
-    final map = <String, String>{};
-    for (final suggestion in _iosAppSuggestions) {
-      final encoded = await _focusService.encodeApplicationBundleSelection(
-        suggestion.bundleIdentifier,
-      );
-      final payload = encoded?.trim();
-      if (payload == null || payload.isEmpty) continue;
-      map[suggestion.bundleIdentifier] = payload;
+  /// Saves a change, then shows the lists as they now stand. The system's
+  /// shield follows behind them ([_load]): the page answers at once, and the
+  /// syncs that used to follow every change, one from here, one from the hub
+  /// below, one more as a safety, are a single one in the coordinator (L43).
+  ///
+  /// Changes are saved one after the other, never dropped: a settings sheet
+  /// closes before its change is saved, and the next sheet may save its own
+  /// while the first is still being written.
+  Future<void> _runMutation(Future<void> Function() action) {
+    if (mounted) {
+      setState(() => _pendingChanges++);
+    } else {
+      _pendingChanges++;
     }
-    return map;
+    final change = _lastChange.then((_) => _saveChange(action));
+    _lastChange = change;
+    return change;
   }
 
-  Future<Map<String, String>> _refreshIosWebsiteCatalog() async {
-    if (!Platform.isIOS) return const {};
-    final map = <String, String>{};
-    for (final domain in _websiteSuggestions) {
-      final encoded = await _focusService.encodeWebsiteDomainSelection(domain);
-      final payload = encoded?.trim();
-      if (payload == null || payload.isEmpty) continue;
-      map[domain] = payload;
-    }
-    return map;
-  }
-
-  Future<void> _showLocalLimitInfo({
-    required String title,
-    required int limitMinutes,
-  }) {
-    return _showNotice(
-      title: title,
-      message: _isAndroid
-          ? 'Daily limit: ${limitMinutes}m\nUsage data for Android daily limits stays on this device and is not used for ads or unrelated analytics.'
-          : 'Daily limit: ${limitMinutes}m\nUsage for Screen Time protections stays on this device and is not synced, exported, or shared.',
-    );
-  }
-
-  Future<void> _runMutation(Future<void> Function() action) async {
-    if (_saving) return;
-    setState(() => _saving = true);
+  /// One change, saved even if the page has closed meanwhile; only what it
+  /// shows needs the page. Never throws: a failure is told on the page.
+  Future<void> _saveChange(Future<void> Function() action) async {
     try {
       await action();
       await _load();
-      // Push the fresh classic block list to the native ManagedSettingsStore
-      // so iOS actually applies the shield to the selected apps / websites.
-      // Without this, mutations were only persisted to DB + local store and
-      // the system shield stayed empty (nothing got blocked).
-      try {
-        await _syncClassicNative(
-          apps: _blockedApps,
-          websites: _blockedWebsites,
-          rests: _restPeriods,
-        );
-      } catch (_) {
-        // Sync errors must not roll back the DB mutation. The classic
-        // coordinator already logs platform-side failures.
-      }
     } catch (_) {
-      if (!mounted) return;
-      _showNotice(
-        title: _t('screen_time_action_failed'),
-        message: _t('please_try_again'),
-      );
+      if (mounted) {
+        _showNotice(
+          title: _t('screen_time_action_failed'),
+          message: _t('please_try_again'),
+        );
+      }
     } finally {
       if (mounted) {
-        setState(() => _saving = false);
+        setState(() => _pendingChanges--);
+      } else {
+        _pendingChanges--;
       }
     }
   }
@@ -1251,162 +1082,6 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
             child: Text(_t('ok')),
           ),
         ],
-      ),
-    );
-  }
-
-  String? _firstNonEmpty(List<String>? values) {
-    if (values == null) return null;
-    for (final value in values) {
-      final trimmed = value.trim();
-      if (trimmed.isNotEmpty) return trimmed;
-    }
-    return null;
-  }
-
-  String _nextAppSelectionLabel() {
-    return '${_t('screen_time_blocked_app')} ${_blockedApps.length + 1}';
-  }
-
-  String _durationLabel(int minutes) {
-    if (minutes <= 0) return _t('screen_time_always_blocked');
-    if (minutes < 60) return '${minutes}m/day';
-    final hours = minutes ~/ 60;
-    final rest = minutes % 60;
-    return rest == 0 ? '${hours}h/day' : '${hours}h ${rest}m/day';
-  }
-
-  Future<void> _startRestPeriod(int minutes) {
-    final now = DateTime.now();
-    return _runMutation(
-      () => _repo.createRestPeriod(
-        startTime: now,
-        endTime: now.add(Duration(minutes: minutes)),
-        active: true,
-      ),
-    );
-  }
-
-  Future<void> _activateScheduledRest(RestPeriod period) {
-    final end = period.endTime;
-    return _runMutation(
-      () => _repo.updateRestPeriod(
-        id: period.id,
-        startTime: DateTime.now(),
-        endTime: end,
-        active: true,
-      ),
-    );
-  }
-
-  Widget _pressScale({
-    required Widget child,
-    required VoidCallback? onPressed,
-  }) {
-    return GestureDetector(
-      onTap: onPressed,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 120),
-        opacity: onPressed == null ? 0.45 : 1,
-        child: child,
-      ),
-    );
-  }
-
-  Widget _glowSurface({
-    required Widget child,
-    required Color glowColor,
-    required double borderRadius,
-  }) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(borderRadius),
-        boxShadow: [
-          BoxShadow(color: glowColor, blurRadius: 18, spreadRadius: 1),
-        ],
-      ),
-      child: child,
-    );
-  }
-
-  Widget _metric(String label, String value) {
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: AppTypography.mono.copyWith(
-              fontSize: 10,
-              color: AppColors.tertiaryLabel,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: AppTypography.title3.copyWith(
-              fontSize: 22,
-              color: AppColors.label,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  BoxDecoration _moduleDecoration({
-    double radius = 18,
-    Color? borderColor,
-    Color? overlay,
-  }) {
-    return BoxDecoration(
-      color: overlay ?? AppColors.cardBase,
-      borderRadius: BorderRadius.circular(radius),
-      border: Border.all(color: borderColor ?? AppColors.glassBorder),
-    );
-  }
-
-  Widget _secondaryAction({
-    required String label,
-    required VoidCallback? onTap,
-  }) {
-    return _pressScale(
-      onPressed: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-        decoration: BoxDecoration(
-          color: AppColors.cardRaised,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.border.withValues(alpha: 0.44)),
-        ),
-        child: Text(
-          label,
-          style: AppTypography.footnote.copyWith(
-            fontSize: 12,
-            color: AppColors.label,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _deleteChip({required VoidCallback? onTap}) {
-    return _pressScale(
-      onPressed: onTap,
-      child: Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          color: AppColors.error.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.error.withValues(alpha: 0.18)),
-        ),
-        alignment: Alignment.center,
-        child: Icon(CupertinoIcons.delete, size: 16, color: AppColors.error),
       ),
     );
   }
@@ -1452,19 +1127,16 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     return !end.isAfter(now);
   }
 
-  String _restLabel(RestPeriod period) {
-    final start = period.startTime;
-    final end = period.endTime;
-    if (start == null || end == null) return _t('screen_time_unknown_period');
-    return "${DateFormat('MMM d, HH:mm').format(start)} - ${DateFormat('HH:mm').format(end)}";
-  }
-
   String _todayKey() => DateFormat('yyyy-MM-dd').format(DateTime.now());
 
   int _usedMinutesForEntity({
     required String entityName,
     required bool isWebsite,
+    String? nativeSelector,
   }) {
+    if (_isAndroid) {
+      return _androidUsedMinutes(nativeSelector ?? entityName, isWebsite: isWebsite);
+    }
     final normalized = entityName.trim().toLowerCase();
     if (normalized.isEmpty) return 0;
     final today = _todayKey();
@@ -1491,762 +1163,34 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     return seconds ~/ 60;
   }
 
+  /// The time today on Android, from the native count. A category row is selected by
+  /// `category:<key>`, and a website is matched on its domain, without a leading www.
+  int _androidUsedMinutes(String selector, {required bool isWebsite}) {
+    final key = selector.trim();
+    if (key.isEmpty) return 0;
+    final int? millis;
+    if (isWebsite) {
+      final domain = key.toLowerCase().replaceFirst(RegExp(r'^www\d*\.'), '');
+      millis = _todayUsage.websitesMillis[domain];
+    } else {
+      final categoryKey = androidCategoryKeyOf(key);
+      millis = categoryKey != null
+          ? _todayUsage.categoriesMillis[categoryKey]
+          : _todayUsage.packagesMillis[key];
+    }
+    return (millis ?? 0) ~/ 60000;
+  }
+
   int _remainingMinutes({required int limitMinutes, required int usedMinutes}) {
     final remaining = limitMinutes - usedMinutes;
     return remaining < 0 ? 0 : remaining;
-  }
-
-  Future<void> _showRemainingDialog({
-    required String title,
-    required int limitMinutes,
-    required int usedMinutes,
-  }) {
-    final remaining = _remainingMinutes(
-      limitMinutes: limitMinutes,
-      usedMinutes: usedMinutes,
-    );
-    return _showNotice(
-      title: title,
-      message:
-          'Daily limit: ${limitMinutes}m\nUsed today: ${usedMinutes}m\nRemaining today: ${remaining}m',
-    );
-  }
-
-  Future<void> _editDailyLimit({
-    required String title,
-    required int currentMinutes,
-    required Future<void> Function(int minutes) onSave,
-  }) async {
-    final ctrl = TextEditingController(
-      text: currentMinutes > 0 ? '$currentMinutes' : '',
-    );
-
-    final result = await showCupertinoDialog<String>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text("${_t('screen_time_daily_limit_prefix')} - $title"),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: CupertinoTextField(
-            controller: ctrl,
-            keyboardType: TextInputType.number,
-            placeholder: _t('screen_time_minutes_per_day_placeholder'),
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(_t('cancel')),
-          ),
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx, 'clear'),
-            child: Text(_t('screen_time_clear_limit')),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () => Navigator.pop(ctx, 'save'),
-            child: Text(_t('save')),
-          ),
-        ],
-      ),
-    );
-
-    if (!mounted || result == null) {
-      ctrl.dispose();
-      return;
-    }
-
-    if (result == 'clear') {
-      await _runMutation(() => onSave(0));
-      ctrl.dispose();
-      return;
-    }
-
-    final parsed = int.tryParse(ctrl.text.trim());
-    ctrl.dispose();
-    if (parsed == null || parsed < 0) {
-      await _showNotice(
-        title: _t('screen_time_invalid_value'),
-        message: _t('screen_time_invalid_minutes_message'),
-      );
-      return;
-    }
-    await _runMutation(() => onSave(parsed));
-  }
-
-  Future<void> _scheduleRestPeriod({
-    required int startsInMinutes,
-    required int durationMinutes,
-  }) {
-    if (startsInMinutes < 120) {
-      return _showNotice(
-        title: _t('screen_time_planning_required'),
-        message: _t('screen_time_planning_required_message'),
-      );
-    }
-    final now = DateTime.now();
-    final start = now.add(Duration(minutes: startsInMinutes));
-    final end = start.add(Duration(minutes: durationMinutes));
-    return _runMutation(() {
-      return _repo.createRestPeriod(
-        startTime: start,
-        endTime: end,
-        active: false,
-      );
-    });
   }
 
   @override
   Widget build(BuildContext context) {
     context.watch<ThemeProvider>();
     context.watch<LanguageProvider>().languageCode;
-    if (_usesModernBlockingLayout) {
-      return _modernBlockingScaffold();
-    }
-
-    final activeRest = _activeRestPeriod();
-    final scheduledRests = _scheduledRestPeriods();
-    final now = DateTime.now();
-    final completedRests = _restPeriods
-        .where((period) => _isCompletedRest(period, now))
-        .toList();
-
-    return CupertinoPageScaffold(
-      backgroundColor: AppColors.background,
-      navigationBar: CupertinoNavigationBar(
-        leading: CupertinoButton(
-          padding: EdgeInsets.zero,
-          onPressed: () => context.go('/screen-time-manager'),
-          child: Icon(CupertinoIcons.back, color: AppColors.primaryOrange),
-        ),
-        middle: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 230),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              _isAndroid
-                  ? _t('focus_protection')
-                  : _t('screen_time_control_title'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppTypography.title3.copyWith(
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1,
-                color: AppColors.label,
-              ),
-            ),
-          ),
-        ),
-        trailing: CupertinoButton(
-          padding: EdgeInsets.zero,
-          onPressed: _saving ? null : _load,
-          child: Icon(
-            CupertinoIcons.refresh,
-            color: _saving ? AppColors.tertiaryLabel : AppColors.primaryOrange,
-            size: 18,
-          ),
-        ),
-        backgroundColor: AppColors.background,
-        border: null,
-      ),
-      child: AmbientBackdrop(
-        child: _loading
-            ? Center(
-                child: CupertinoActivityIndicator(
-                  color: AppColors.primaryOrange,
-                ),
-              )
-            : SafeArea(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
-                  children: [
-                    _glowSurface(
-                      glowColor: AppColors.primaryOrange.withValues(
-                        alpha: 0.14,
-                      ),
-                      borderRadius: 16,
-                      child: GlassCard(
-                        padding: const EdgeInsets.all(14),
-                        borderRadius: 16,
-                        border: Border.all(
-                          color: AppColors.primaryOrange.withValues(
-                            alpha: 0.22,
-                          ),
-                          width: 0.7,
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              CupertinoIcons.hand_raised_fill,
-                              size: 16,
-                              color: AppColors.primaryOrange,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Block apps, websites, and control temporary rest periods.',
-                                style: AppTypography.mono.copyWith(
-                                  fontSize: 10,
-                                  color: AppColors.secondaryLabel,
-                                ),
-                              ),
-                            ),
-                            if (_saving)
-                              CupertinoActivityIndicator(
-                                radius: 8,
-                                color: AppColors.primaryOrange,
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _permissionAccessCard(
-                      key: _accessSectionKey,
-                      icon: _isAndroid
-                          ? CupertinoIcons.shield_lefthalf_fill
-                          : CupertinoIcons.lock_shield_fill,
-                      title: _isAndroid
-                          ? _t('focus_protection')
-                          : _t('screen_time'),
-                      state: _protectionPermissionState(),
-                      description: _isAndroid
-                          ? _t('screen_time_android_access_approved_message')
-                          : _t('screen_time_ios_access_approved_message'),
-                      onTap: _saving ? null : _handleAccessAction,
-                    ),
-                    const SizedBox(height: 12),
-                    GlassCard(
-                      padding: const EdgeInsets.all(18),
-                      borderRadius: 16,
-                      child: Row(
-                        children: [
-                          _metric('LOGS', '${_logs.length}'),
-                          _metric('HOURS', totalHours),
-                          _metric(
-                            'BLOCKED',
-                            '${_blockedApps.length + _blockedWebsites.length}',
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    _sectionHeader(
-                      key: _appsSectionKey,
-                      title: 'BLOCKED_APPS',
-                      subtitle: '${_blockedApps.length} configured',
-                      trailing: CupertinoButton(
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(24, 24),
-                        onPressed: () {
-                          setState(() => _showAddApp = !_showAddApp);
-                        },
-                        child: Icon(
-                          _showAddApp
-                              ? CupertinoIcons.minus_circle
-                              : CupertinoIcons.add_circled,
-                          size: 18,
-                          color: AppColors.primaryOrange,
-                        ),
-                      ),
-                    ),
-                    if (_showAddApp) ...[
-                      GlassCard(
-                        padding: const EdgeInsets.all(12),
-                        borderRadius: 14,
-                        child: Column(
-                          children: [
-                            CupertinoTextField(
-                              controller: _appCtrl,
-                              placeholder: 'App name (Instagram, TikTok, ...)',
-                              style: AppTypography.mono.copyWith(fontSize: 11),
-                              decoration: BoxDecoration(
-                                color: AppColors.backgroundLight,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: AppColors.glassBorder,
-                                  width: 0.5,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            SizedBox(
-                              width: double.infinity,
-                              child: LiquidButton(
-                                label: 'ADD_APP',
-                                onPressed: _saving
-                                    ? null
-                                    : () {
-                                        _addBlockedApp();
-                                      },
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    if (_blockedApps.isNotEmpty)
-                      ..._blockedApps.map(
-                        (app) => Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: _blockedItemCard(
-                            title: (app.appName ?? 'Unknown app').toUpperCase(),
-                            subtitle: _durationLabel(app.timeLimitMinutes ?? 0),
-                            onAdd15: _saving
-                                ? null
-                                : () => _runMutation(
-                                    () => _repo.addBlockedAppTime(app.id, 15),
-                                  ),
-                            onAdd30: _saving
-                                ? null
-                                : () => _runMutation(
-                                    () => _repo.addBlockedAppTime(app.id, 30),
-                                  ),
-                            onDelete: _saving
-                                ? null
-                                : () => _runMutation(() async {
-                                    await _repo.deleteBlockedApp(app.id);
-                                    await _classicLocalStore.removeAppBinding(
-                                      app.id,
-                                    );
-                                  }),
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 14),
-                    _sectionHeader(
-                      key: _sitesSectionKey,
-                      title: 'BLOCKED_WEBSITES',
-                      subtitle: '${_blockedWebsites.length} configured',
-                      trailing: CupertinoButton(
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(24, 24),
-                        onPressed: () {
-                          setState(() => _showAddWebsite = !_showAddWebsite);
-                        },
-                        child: Icon(
-                          _showAddWebsite
-                              ? CupertinoIcons.minus_circle
-                              : CupertinoIcons.add_circled,
-                          size: 18,
-                          color: AppColors.primaryOrange,
-                        ),
-                      ),
-                    ),
-                    if (_showAddWebsite) ...[
-                      GlassCard(
-                        padding: const EdgeInsets.all(12),
-                        borderRadius: 14,
-                        child: Column(
-                          children: [
-                            CupertinoTextField(
-                              controller: _siteCtrl,
-                              placeholder: 'Domain (x.com, youtube.com, ...)',
-                              style: AppTypography.mono.copyWith(fontSize: 11),
-                              decoration: BoxDecoration(
-                                color: AppColors.backgroundLight,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: AppColors.glassBorder,
-                                  width: 0.5,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            SizedBox(
-                              width: double.infinity,
-                              child: LiquidButton(
-                                label: 'ADD_WEBSITE',
-                                onPressed: _saving
-                                    ? null
-                                    : () => Platform.isIOS
-                                          ? _addBlockedIosWebsitesFromPicker()
-                                          : _addBlockedWebsite(),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    if (_blockedWebsites.isNotEmpty)
-                      ..._blockedWebsites.map(
-                        (site) => Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: _blockedItemCard(
-                            title: (site.urlDomain ?? 'Unknown website')
-                                .toUpperCase(),
-                            subtitle: _durationLabel(
-                              site.timeLimitMinutes ?? 0,
-                            ),
-                            onAdd15: _saving
-                                ? null
-                                : () => _runMutation(
-                                    () => _repo.addBlockedWebsiteTime(
-                                      site.id,
-                                      15,
-                                    ),
-                                  ),
-                            onAdd30: _saving
-                                ? null
-                                : () => _runMutation(
-                                    () => _repo.addBlockedWebsiteTime(
-                                      site.id,
-                                      30,
-                                    ),
-                                  ),
-                            onDelete: _saving
-                                ? null
-                                : () => _runMutation(() async {
-                                    await _repo.deleteBlockedWebsite(site.id);
-                                    await _classicLocalStore
-                                        .removeWebsiteBinding(site.id);
-                                  }),
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 14),
-                    _sectionHeader(
-                      key: _pausesSectionKey,
-                      title: 'REST_PERIODS',
-                      subtitle: activeRest == null
-                          ? 'No active rest period'
-                          : "Active until ${DateFormat('HH:mm').format(activeRest.endTime ?? DateTime.now())}",
-                      trailing: null,
-                    ),
-                    GlassCard(
-                      padding: const EdgeInsets.all(14),
-                      borderRadius: 14,
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _quickPill(
-                                  label: '15m',
-                                  onTap: _saving
-                                      ? null
-                                      : () => _startRestPeriod(15),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: _quickPill(
-                                  label: '30m',
-                                  onTap: _saving
-                                      ? null
-                                      : () => _startRestPeriod(30),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: _quickPill(
-                                  label: '60m',
-                                  onTap: _saving
-                                      ? null
-                                      : () => _startRestPeriod(60),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _quickPill(
-                                  label: 'IN 30m',
-                                  onTap: _saving
-                                      ? null
-                                      : () => _scheduleRestPeriod(
-                                          startsInMinutes: 30,
-                                          durationMinutes: 30,
-                                        ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: _quickPill(
-                                  label: 'IN 60m',
-                                  onTap: _saving
-                                      ? null
-                                      : () => _scheduleRestPeriod(
-                                          startsInMinutes: 60,
-                                          durationMinutes: 30,
-                                        ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: _quickPill(
-                                  label: 'IN 120m',
-                                  onTap: _saving
-                                      ? null
-                                      : () => _scheduleRestPeriod(
-                                          startsInMinutes: 120,
-                                          durationMinutes: 30,
-                                        ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (activeRest != null) ...[
-                            const SizedBox(height: 10),
-                            SizedBox(
-                              width: double.infinity,
-                              child: CupertinoButton(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                ),
-                                color: AppColors.error.withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(10),
-                                onPressed: _saving
-                                    ? null
-                                    : () => _runMutation(
-                                        () => _repo.updateRestPeriod(
-                                          id: activeRest.id,
-                                          endTime: DateTime.now(),
-                                          active: false,
-                                        ),
-                                      ),
-                                child: Text(
-                                  'END_ACTIVE_REST',
-                                  style: AppTypography.mono.copyWith(
-                                    fontSize: 10,
-                                    color: AppColors.error,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (scheduledRests.isNotEmpty) ...[
-                      ...scheduledRests
-                          .take(4)
-                          .map(
-                            (period) => Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: GlassCard(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
-                                ),
-                                borderRadius: 12,
-                                border: Border.all(
-                                  color: AppColors.warning.withValues(
-                                    alpha: 0.24,
-                                  ),
-                                  width: 0.5,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        'SCHEDULED ${_restLabel(period)}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppTypography.mono.copyWith(
-                                          fontSize: 10,
-                                          color: AppColors.secondaryLabel,
-                                        ),
-                                      ),
-                                    ),
-                                    CupertinoButton(
-                                      padding: EdgeInsets.zero,
-                                      minimumSize: const Size(24, 24),
-                                      onPressed: _saving
-                                          ? null
-                                          : () =>
-                                                _activateScheduledRest(period),
-                                      child: Text(
-                                        'START',
-                                        style: AppTypography.mono.copyWith(
-                                          fontSize: 9,
-                                          color: AppColors.primaryOrange,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    CupertinoButton(
-                                      padding: EdgeInsets.zero,
-                                      minimumSize: const Size(24, 24),
-                                      onPressed: _saving
-                                          ? null
-                                          : () => _runMutation(
-                                              () =>
-                                                  _repo.updateRestPeriodActive(
-                                                    period.id,
-                                                    false,
-                                                  ),
-                                            ),
-                                      child: Icon(
-                                        CupertinoIcons.clear_circled,
-                                        size: 15,
-                                        color: AppColors.error,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                    ],
-                    if (_restPeriods.isEmpty)
-                      _emptyCard('No rest periods yet.')
-                    else
-                      ..._restPeriods
-                          .take(10)
-                          .map(
-                            (period) => Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: GlassCard(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
-                                ),
-                                borderRadius: 12,
-                                border: Border.all(
-                                  color: period.active
-                                      ? AppColors.success.withValues(
-                                          alpha: 0.24,
-                                        )
-                                      : AppColors.glassBorder,
-                                  width: 0.5,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        _restLabel(period),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: AppTypography.mono.copyWith(
-                                          fontSize: 10,
-                                          color: AppColors.secondaryLabel,
-                                        ),
-                                      ),
-                                    ),
-                                    Text(
-                                      period.active ? 'ACTIVE' : 'ENDED',
-                                      style: AppTypography.mono.copyWith(
-                                        fontSize: 9,
-                                        color: period.active
-                                            ? AppColors.success
-                                            : AppColors.tertiaryLabel,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                    const SizedBox(height: 14),
-                    _sectionHeader(
-                      key: _logsSectionKey,
-                      title: 'USAGE_LOGS',
-                      subtitle: 'Last 14 days raw usage',
-                      trailing: null,
-                    ),
-                    if (_logs.isEmpty)
-                      _emptyCard('No screen-time logs yet.')
-                    else
-                      ..._logs
-                          .take(30)
-                          .map(
-                            (log) => Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: GlassCard(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
-                                ),
-                                borderRadius: 12,
-                                border: Border.all(
-                                  color: AppColors.glassBorder,
-                                  width: 0.5,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        (log['entity_name']?.toString() ??
-                                                'Unknown')
-                                            .toUpperCase(),
-                                        style: AppTypography.mono.copyWith(
-                                          fontSize: 10,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    Text(
-                                      "${((log['duration_seconds'] as num?)?.toInt() ?? 0) ~/ 60}m",
-                                      style: AppTypography.mono.copyWith(
-                                        fontSize: 11,
-                                        color: AppColors.primaryOrange,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                  ],
-                ),
-              ),
-      ),
-    );
-  }
-
-  Widget _sectionHeader({
-    Key? key,
-    required String title,
-    required String subtitle,
-    required Widget? trailing,
-  }) {
-    return Padding(
-      key: key,
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: AppTypography.title3.copyWith(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.label,
-                  ),
-                ),
-                if (subtitle.trim().isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: AppTypography.footnote.copyWith(
-                      fontSize: 13,
-                      height: 1.35,
-                      color: AppColors.secondaryLabel.withValues(alpha: 0.76),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (trailing != null) trailing,
-        ],
-      ),
-    );
+    return _modernBlockingScaffold();
   }
 
   Widget _modernBlockingScaffold() {
@@ -2255,7 +1199,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
       navigationBar: CupertinoNavigationBar(
         leading: CupertinoButton(
           padding: EdgeInsets.zero,
-          onPressed: () => context.go('/screen-time-manager'),
+          onPressed: () => goToScreenTimeHome(context),
           child: Icon(
             CupertinoIcons.chevron_left,
             color: AppColors.secondaryLabel,
@@ -2268,7 +1212,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
             fit: BoxFit.scaleDown,
             child: Text(
               _isAndroid
-                  ? _t('focus_protection')
+                  ? _t('l20_blocking_title')
                   : _t('screen_time_control_title'),
               maxLines: 1,
               style: AppTypography.mono.copyWith(
@@ -2293,23 +1237,34 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
         border: null,
       ),
       child: AmbientBackdrop(
-        child: _loading
-            ? Center(
-                child: CupertinoActivityIndicator(
-                  color: AppColors.secondaryLabel,
-                ),
-              )
-            : SafeArea(
+        child: SkeletonSwap(
+          loading: !_hasLoaded,
+          skeleton: (_) => _modernBlockingSkeleton(),
+          child: (_) => SafeArea(
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                   children: [
                     _modernSectionTitle(
                       key: _appsSectionKey,
-                      title: 'Blocked apps',
+                      title: _t('l16_blocked_apps'),
                       onAdd: _saving ? null : _addBlockedApp,
                     ),
                     const SizedBox(height: 10),
                     _chooseAppsCard(),
+                    if (_isAndroid && _usageAccessLostWithLimits()) ...[
+                      const SizedBox(height: 10),
+                      _usageAccessLostCard(),
+                    ],
+                    if (_blockedApps.isEmpty && _trapIds.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _t('l19_traps_list').replaceFirst('{apps}', _trapNames),
+                        style: AppTypography.subhead.copyWith(
+                          fontSize: 13,
+                          color: AppColors.secondaryLabel,
+                        ),
+                      ),
+                    ],
                     if (_blockedApps.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       ..._blockedApps.map((app) {
@@ -2320,9 +1275,12 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                           padding: const EdgeInsets.only(bottom: 7),
                           child: _modernBlockedItemCard(
                             title: fallback,
-                            trailingHint: limit > 0
-                                ? _formatDailyLimit(limit)
-                                : 'Always',
+                            trailingHint: _blockedItemHint(
+                              entityName: fallback,
+                              limitMinutes: limit,
+                              isWebsite: false,
+                              nativeSelector: _appBindings[app.id]?.nativeIdentifier?.trim(),
+                            ),
                             leadingTokenLabel:
                                 (Platform.isIOS && payload != null && payload.isNotEmpty)
                                     ? BlockedAppTokenLabel(
@@ -2340,18 +1298,16 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                     const SizedBox(height: 36),
                     _modernSectionTitle(
                       key: _sitesSectionKey,
-                      title: 'Blocked websites',
+                      title: _t('l16_blocked_websites'),
                       onAdd: _saving
                           ? null
-                          : () => Platform.isIOS
-                                ? _addBlockedIosWebsitesFromPicker()
-                                : setState(
-                                    () => _showAddWebsite = !_showAddWebsite,
-                                  ),
+                          : () => setState(
+                              () => _showAddWebsite = !_showAddWebsite,
+                            ),
                     ),
                     const SizedBox(height: 12),
-                    _adultShieldCard(),
-                    if (_showAddWebsite && !Platform.isIOS) ...[
+                    _adultShieldCard(enabled: _adultContentShieldEnabled),
+                    if (_showAddWebsite) ...[
                       const SizedBox(height: 10),
                       _websiteInputCard(),
                     ],
@@ -2364,6 +1320,12 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                           padding: const EdgeInsets.only(bottom: 7),
                           child: _modernBlockedItemCard(
                             title: fallback,
+                            trailingHint: _blockedItemHint(
+                              entityName: fallback,
+                              limitMinutes: site.timeLimitMinutes ?? 0,
+                              isWebsite: true,
+                              nativeSelector: site.urlDomain ?? fallback,
+                            ),
                             leadingTokenLabel:
                                 (Platform.isIOS && payload != null && payload.isNotEmpty)
                                     ? BlockedWebsiteTokenLabel(
@@ -2379,13 +1341,70 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                       }),
                     ],
                     const SizedBox(height: 36),
-                    _modernSectionTitle(key: _pausesSectionKey, title: 'Pause'),
+                    _modernSectionTitle(key: _pausesSectionKey, title: _t('l16_pause_title')),
                     const SizedBox(height: 12),
                     _planPauseCard(),
                     ..._modernPauseList(),
                   ],
                 ),
               ),
+        ),
+      ),
+    );
+  }
+
+  /// Rows of a typical blocked list, as shares of the room a name has: uneven,
+  /// like real names. A handful of apps, and a site or none.
+  static const List<double> _appBoneWidths = [0.46, 0.3, 0.58];
+  static const List<double> _siteBoneWidths = [0.52];
+
+  /// The blocking page before its lists are read. The section titles, the
+  /// "choose apps" card, the shield's row and the pause card are the page's
+  /// own; the blocked apps and sites and the shield's switch are bones. Inert:
+  /// the controls are drawn as the loaded page has them, and nothing they act
+  /// on is read yet. No section key here: the content holds them, and both
+  /// are on screen while one fades into the other.
+  Widget _modernBlockingSkeleton() {
+    return IgnorePointer(
+      child: SafeArea(
+        child: ListView(
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          children: [
+            // The add button is drawn, not wired: the skeleton is inert.
+            _modernSectionTitle(title: _t('l16_blocked_apps'), onAdd: () {}),
+            const SizedBox(height: 10),
+            _chooseAppsCard(),
+            const SizedBox(height: 10),
+            for (final width in _appBoneWidths)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: _modernBlockedItemCard(
+                  title: null,
+                  boneWidth: width,
+                  onTap: null,
+                ),
+              ),
+            const SizedBox(height: 36),
+            _modernSectionTitle(title: _t('l16_blocked_websites'), onAdd: () {}),
+            const SizedBox(height: 12),
+            _adultShieldCard(enabled: null),
+            const SizedBox(height: 10),
+            for (final width in _siteBoneWidths)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: _modernBlockedItemCard(
+                  title: null,
+                  boneWidth: width,
+                  onTap: null,
+                ),
+              ),
+            const SizedBox(height: 36),
+            _modernSectionTitle(title: _t('l16_pause_title')),
+            const SizedBox(height: 12),
+            _planPauseCard(),
+          ],
+        ),
       ),
     );
   }
@@ -2468,7 +1487,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
             const SizedBox(width: 18),
             Expanded(
               child: Text(
-                'Choose apps to\nblock',
+                '${_t('l16_choose_apps_line1')}\n${_t('l16_choose_apps_line2')}',
                 maxLines: 2,
                 style: AppTypography.title3.copyWith(
                   fontSize: 16,
@@ -2491,7 +1510,58 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     );
   }
 
-  Widget _adultShieldCard() {
+  /// Limits are set but usage access is off: no time is counted, so no app or
+  /// category limit can be enforced until the access is back.
+  bool _usageAccessLostWithLimits() =>
+      _usageAccessState != FocusPermissionState.approved &&
+      _blockedApps.any((app) => (app.timeLimitMinutes ?? 0) > 0);
+
+  Widget _usageAccessLostCard() {
+    return GestureDetector(
+      onTap: _saving ? null : _handleUsageAccess,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        decoration: _modernPanelDecoration(
+          radius: 20,
+          borderColor: AppColors.primaryOrange.withValues(alpha: 0.4),
+        ),
+        child: Row(
+          children: [
+            Icon(CupertinoIcons.timer, size: 18, color: AppColors.primaryOrange),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _t('l21_usage_lost_title'),
+                    style: AppTypography.title3.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.label,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _t('l21_usage_lost_body'),
+                    style: AppTypography.footnote.copyWith(
+                      fontSize: 13,
+                      height: 1.35,
+                      color: AppColors.secondaryLabel,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The adult content shield's row. Without [enabled] (not read yet) the
+  /// switch is a bone of the switch's size.
+  Widget _adultShieldCard({required bool? enabled}) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
       decoration: _modernPanelDecoration(
@@ -2508,7 +1578,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              'Global NSFW shield',
+              _t('l16_porn_blocker'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: AppTypography.title3.copyWith(
@@ -2519,11 +1589,20 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
             ),
           ),
           const SizedBox(width: 12),
-          CupertinoSwitch(
-            value: _adultContentShieldEnabled,
-            onChanged: _saving ? null : _setAdultContentShieldEnabled,
-            activeTrackColor: AppColors.error.withValues(alpha: 0.72),
-          ),
+          if (enabled == null)
+            // The switch's box (59 x 39) around its track (51 x 31), so the
+            // row keeps its height.
+            const SizedBox(
+              width: 59,
+              height: 39,
+              child: Center(child: Bone(width: 51, height: 31, radius: 15.5)),
+            )
+          else
+            CupertinoSwitch(
+              value: enabled,
+              onChanged: _saving ? null : _setAdultContentShieldEnabled,
+              activeTrackColor: AppColors.error.withValues(alpha: 0.72),
+            ),
         ],
       ),
     );
@@ -2549,7 +1628,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
           ),
           alignment: Alignment.center,
           child: Text(
-            'Plan pause',
+            _t('l16_plan_pause'),
             style: AppTypography.title3.copyWith(
               fontSize: 18,
               fontWeight: FontWeight.w800,
@@ -2619,7 +1698,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            'Plan pause',
+                            _t('l16_plan_pause'),
                             style: AppTypography.title3.copyWith(
                               fontSize: 22,
                               fontWeight: FontWeight.w800,
@@ -2634,7 +1713,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            'STARTS',
+                            _t('l16_starts').toUpperCase(),
                             style: AppTypography.overline.copyWith(
                               fontSize: 11,
                               color: AppColors.secondaryLabel,
@@ -2665,7 +1744,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            'DURATION',
+                            _t('blackout_duration').toUpperCase(),
                             style: AppTypography.overline.copyWith(
                               fontSize: 11,
                               color: AppColors.secondaryLabel,
@@ -2720,7 +1799,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            'RAISON',
+                            _t('l16_reason').toUpperCase(),
                             style: AppTypography.overline.copyWith(
                               fontSize: 11,
                               color: AppColors.secondaryLabel,
@@ -2735,7 +1814,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 20),
                         child: CupertinoTextField(
                           controller: reasonCtrl,
-                          placeholder: 'Raison',
+                          placeholder: _t('l16_reason'),
                           placeholderStyle: AppTypography.callout.copyWith(
                             fontSize: 14,
                             color: AppColors.tertiaryLabel,
@@ -2779,7 +1858,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                               Navigator.pop(sheetCtx);
                             },
                             child: Text(
-                              'Confirm',
+                              _t('dashboard_confirm'),
                               style: AppTypography.callout.copyWith(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w800,
@@ -2808,16 +1887,15 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     final startsIn = start.difference(DateTime.now()).inMinutes;
     if (startsIn < minAdvanceMinutes) {
       await _showNotice(
-        title: 'Trop tard pour planifier',
-        message:
-            "Une pause doit être planifiée au moins 3 h à l'avance. Choisis une heure de départ plus éloignée.",
+        title: _t('l16_too_late_title'),
+        message: _t('l16_too_late_message'),
       );
       return;
     }
 
     final end = start.add(Duration(minutes: durationMinutes));
     final cleaned = reasonInput.trim();
-    final effectiveReason = cleaned.isEmpty ? 'flemme' : cleaned;
+    final effectiveReason = cleaned.isEmpty ? (_t('l16_default_pause_reason')) : cleaned;
     await _runMutation(() {
       return _repo.createRestPeriod(
         startTime: start,
@@ -2829,9 +1907,9 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
 
     if (!mounted) return;
     await _showNotice(
-      title: 'Pause planifiée',
+      title: _t('l16_pause_scheduled'),
       message:
-          '${DateFormat('EEE d MMM, HH:mm').format(start)}\nDurée : ${_formatPauseDuration(durationMinutes)}\nRaison : $effectiveReason',
+          '${DateFormat('EEE d MMM, HH:mm').format(start)}\n${_t('l16_scheduled_duration_line').replaceAll('{duration}', _formatPauseDuration(durationMinutes))}\n${_t('l16_scheduled_reason_line').replaceAll('{reason}', effectiveReason)}',
     );
   }
 
@@ -2890,7 +1968,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
           child: Row(
             children: [
               Text(
-                'HISTORIQUE',
+                _t('tasks_tab_title_history').toUpperCase(),
                 style: AppTypography.overline.copyWith(
                   fontSize: 11,
                   color: AppColors.secondaryLabel,
@@ -2900,7 +1978,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
               ),
               const SizedBox(width: 8),
               Text(
-                '· 30 derniers jours',
+                _t('l16_history_window'),
                 style: AppTypography.subhead.copyWith(
                   fontSize: 11,
                   color: AppColors.tertiaryLabel,
@@ -2922,7 +2000,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
           Padding(
             padding: const EdgeInsets.only(left: 4),
             child: Text(
-              '+ ${history.length - historyVisible.length} autres pauses dans les stats avancées',
+              _t('l16_more_pauses').replaceAll('{count}', '${history.length - historyVisible.length}'),
               style: AppTypography.subhead.copyWith(
                 fontSize: 11,
                 color: AppColors.tertiaryLabel,
@@ -3080,7 +2158,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  isActive ? 'Active now' : label,
+                  isActive ? _t('l16_active_now') : label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppTypography.headline.copyWith(
@@ -3092,8 +2170,8 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                 const SizedBox(height: 2),
                 Text(
                   isActive
-                      ? 'Ends in ${_formatPauseDuration(endsInMinutes.clamp(0, 100000))} · ${period.reason}'
-                      : 'Durée : ${_formatPauseDuration(durationMinutes)} · ${period.reason}',
+                      ? _t('l16_ends_in_line').replaceAll('{duration}', _formatPauseDuration(endsInMinutes.clamp(0, 100000))).replaceAll('{reason}', '${period.reason}')
+                      : (_t('l16_pause_duration_line').replaceAll('{duration}', _formatPauseDuration(durationMinutes)).replaceAll('{reason}', '${period.reason}')),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppTypography.subhead.copyWith(
@@ -3123,55 +2201,108 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
   }
 
   Widget _websiteInputCard() {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: _modernPanelDecoration(radius: 18),
-      child: Row(
-        children: [
-          Expanded(
-            child: CupertinoTextField(
-              controller: _siteCtrl,
-              placeholder: 'Domain',
-              style: AppTypography.callout.copyWith(
-                fontSize: 16,
-                color: AppColors.label,
+    // Rebuilds on every keystroke, so the matches narrow as you type. The
+    // suggestion list already existed; nothing ever rendered it, which is why
+    // "searching for a site" was not possible anywhere in the app.
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _siteCtrl,
+      builder: (context, value, _) {
+        final matches = _filteredWebsiteSuggestions(value.text);
+        return Container(
+          padding: const EdgeInsets.all(14),
+          decoration: _modernPanelDecoration(radius: 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: CupertinoTextField(
+                      controller: _siteCtrl,
+                      placeholder: _t('l16_search_site'),
+                      autocorrect: false,
+                      keyboardType: TextInputType.url,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) {
+                        if (!_saving && _canSubmitWebsiteInput()) {
+                          _addBlockedWebsite();
+                        }
+                      },
+                      prefix: Padding(
+                        padding: const EdgeInsets.only(left: 10),
+                        child: Icon(
+                          CupertinoIcons.search,
+                          size: 16,
+                          color: AppColors.tertiaryLabel,
+                        ),
+                      ),
+                      style: AppTypography.callout.copyWith(
+                        fontSize: 16,
+                        color: AppColors.label,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.black.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    onPressed: _saving || !_canSubmitWebsiteInput()
+                        ? null
+                        : () => _addBlockedWebsite(),
+                    child: Text(
+                      _t('l16_add'),
+                      style: AppTypography.callout.copyWith(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.label,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              decoration: BoxDecoration(
-                color: AppColors.black.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
+              // Anything can still be typed in full — the list is a shortcut
+              // for the sites people actually block, not a whitelist.
+              if (matches.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                for (final domain in matches.take(6))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: _websiteSuggestionTile(domain),
+                  ),
+              ],
+            ],
           ),
-          const SizedBox(width: 10),
-          CupertinoButton(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            onPressed: _saving || !_canSubmitWebsiteInput()
-                ? null
-                : () => _addBlockedWebsite(),
-            child: Text(
-              'Add',
-              style: AppTypography.callout.copyWith(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: AppColors.label,
-              ),
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
+  /// One blocked app or site. Without a [title] (the list not read yet) the
+  /// name and the hint are bones in the same frame, the name [boneWidth] of
+  /// its room.
   Widget _modernBlockedItemCard({
-    required String title,
+    required String? title,
     required VoidCallback? onTap,
     Widget? leadingTokenLabel,
     String? trailingHint,
+    double boneWidth = 0.5,
   }) {
     final fallbackTextStyle = AppTypography.callout.copyWith(
       fontSize: 15,
       fontWeight: FontWeight.w700,
       color: AppColors.label,
+    );
+    final hintStyle = AppTypography.caption1.copyWith(
+      fontSize: 11,
+      color: AppColors.tertiaryLabel.withValues(alpha: 0.85),
+      fontWeight: FontWeight.w600,
     );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -3182,7 +2313,9 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
         child: Row(
           children: [
             Expanded(
-              child: leadingTokenLabel != null
+              child: title == null
+                  ? _blockedItemNameBone(fallbackTextStyle, boneWidth)
+                  : leadingTokenLabel != null
                   ? DefaultTextStyle.merge(
                       style: fallbackTextStyle,
                       child: leadingTokenLabel,
@@ -3194,16 +2327,12 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
                       style: fallbackTextStyle,
                     ),
             ),
-            if (trailingHint != null) ...[
+            if (title == null) ...[
               const SizedBox(width: 8),
-              Text(
-                trailingHint,
-                style: AppTypography.caption1.copyWith(
-                  fontSize: 11,
-                  color: AppColors.tertiaryLabel.withValues(alpha: 0.85),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
+              Bone.text(hintStyle, width: 44),
+            ] else if (trailingHint != null) ...[
+              const SizedBox(width: 8),
+              Text(trailingHint, style: hintStyle),
             ],
             const SizedBox(width: 6),
             Icon(
@@ -3213,6 +2342,27 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// The name of a blocked item before it is read. On iPhone the row is
+  /// Apple's own label, the app's icon then its name on one 22-point line
+  /// (see [BlockedAppTokenLabel]); elsewhere it is the name alone.
+  Widget _blockedItemNameBone(TextStyle style, double width) {
+    final name = Align(
+      alignment: Alignment.centerLeft,
+      child: FractionallySizedBox(widthFactor: width, child: Bone.text(style)),
+    );
+    if (defaultTargetPlatform != TargetPlatform.iOS) return name;
+    return SizedBox(
+      height: 22,
+      child: Row(
+        children: [
+          const Bone(width: 20, height: 20, radius: 5),
+          const SizedBox(width: 8),
+          Expanded(child: name),
+        ],
       ),
     );
   }
@@ -3237,7 +2387,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
         isInitialSetup: isInitialSetup,
         resolveDisplayName: Platform.isIOS
             ? (p) async {
-                final desc = await _focusService.describeAppSelectionPayload(p);
+                final desc = await _screenTimeService.describeAppSelectionPayload(p);
                 // Mirror the list row's name resolution: never surface a
                 // generic placeholder (e.g. "blocked app"). Prefer a real
                 // label, then a prettified bundle id, otherwise return null
@@ -3257,6 +2407,14 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
               }
             : null,
         onSetDailyLimit: (minutes) async {
+          // Usage access is asked here and nowhere else: a limit on an app is
+          // what needs it. The limit is saved whatever the answer.
+          if (minutes > 0 &&
+              _isAndroid &&
+              _usageAccessState != FocusPermissionState.approved &&
+              await confirmUsageAccessReason(context)) {
+            await _screenTimeService.openUsageAccessSettings();
+          }
           await _runMutation(() => _repo.setBlockedAppTime(app.id, minutes));
         },
         onRemove: () async {
@@ -3290,7 +2448,7 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
         resolveDisplayName: Platform.isIOS
             ? (p) async {
                 final desc =
-                    await _focusService.describeWebsiteSelectionPayload(p);
+                    await _screenTimeService.describeWebsiteSelectionPayload(p);
                 final domain = desc?.domain?.trim();
                 // Return null on an empty/missing domain so the sheet keeps
                 // the good `fallbackTitle` instead of a blank header.
@@ -3328,20 +2486,22 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     final picked = await showCupertinoModalPopup<String>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
-        title: Text('Manage block'),
+        title: Text(_t('l16_manage_block')),
         message: Text(
-          'You are about to stop blocking "$label". Confirm twice to remove.',
+          _t('l16_stop_blocking_message').replaceAll('{label}', label),
         ),
         actions: [
           CupertinoActionSheetAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.of(ctx).pop('remove'),
-            child: const Text('Remove from block list'),
+            child: Text(
+              _t('l16_remove_from_block_list'),
+            ),
           ),
         ],
         cancelButton: CupertinoActionSheetAction(
           onPressed: () => Navigator.of(ctx).pop(null),
-          child: const Text('Cancel'),
+          child: Text(_t('cancel')),
         ),
       ),
     );
@@ -3350,22 +2510,22 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Are you sure?'),
+        title: Text(_t('l16_are_you_sure')),
         content: Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text(
-            'This will immediately unblock "$label". You can re-add it later.',
+            _t('l16_unblock_message').replaceAll('{label}', label),
             style: const TextStyle(height: 1.35),
           ),
         ),
         actions: [
           CupertinoDialogAction(
-            child: const Text('Keep blocked'),
+            child: Text(_t('l16_keep_blocked')),
             onPressed: () => Navigator.of(ctx).pop(false),
           ),
           CupertinoDialogAction(
             isDestructiveAction: true,
-            child: const Text('Remove'),
+            child: Text(_t('remove')),
             onPressed: () => Navigator.of(ctx).pop(true),
           ),
         ],
@@ -3397,182 +2557,4 @@ class _ScreenTimeScreenState extends State<ScreenTimeScreen> {
       ],
     );
   }
-
-  Widget _blockedItemCard({
-    required String title,
-    required String subtitle,
-    required VoidCallback? onAdd15,
-    required VoidCallback? onAdd30,
-    required VoidCallback? onDelete,
-    VoidCallback? onSetLimit,
-  }) {
-    return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      borderRadius: 14,
-      border: Border.all(color: AppColors.glassBorder, width: 0.5),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.callout.copyWith(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.label,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: AppTypography.caption1.copyWith(
-                    fontSize: 12,
-                    color: AppColors.secondaryLabel.withValues(alpha: 0.7),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (onSetLimit != null) ...[
-            _tinyAction(label: 'LIMIT', onTap: onSetLimit),
-            const SizedBox(width: 6),
-          ],
-          CupertinoButton(
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(26, 26),
-            onPressed: onDelete,
-            child: Icon(
-              CupertinoIcons.delete,
-              size: 16,
-              color: AppColors.error,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _permissionAccessCard({
-    Key? key,
-    required IconData icon,
-    required String title,
-    required FocusPermissionState state,
-    required String description,
-    required VoidCallback? onTap,
-  }) {
-    return Container(
-      key: key,
-      padding: const EdgeInsets.all(16),
-      decoration: _moduleDecoration(radius: 18),
-      child: Row(
-        children: [
-          Icon(icon, size: 20, color: AppColors.primaryOrange),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: AppTypography.overline.copyWith(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 2,
-                    color: AppColors.secondaryLabel.withValues(alpha: 0.6),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _permissionStatusSubtitle(state),
-                  style: AppTypography.callout.copyWith(
-                    fontSize: 14,
-                    color: AppColors.label,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  description,
-                  style: AppTypography.footnote.copyWith(
-                    fontSize: 12,
-                    height: 1.35,
-                    color: AppColors.secondaryLabel.withValues(alpha: 0.8),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          _tinyAction(label: _permissionStatusLabel(state), onTap: onTap),
-        ],
-      ),
-    );
-  }
-
-  Widget _tinyAction({required String label, required VoidCallback? onTap}) {
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      minimumSize: const Size(26, 26),
-      color: AppColors.backgroundLight.withValues(alpha: 0.72),
-      borderRadius: BorderRadius.circular(8),
-      onPressed: onTap,
-      child: Text(
-        label,
-        style: AppTypography.mono.copyWith(
-          fontSize: 9,
-          color: AppColors.primaryOrange,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
-    );
-  }
-
-  Widget _quickPill({required String label, required VoidCallback? onTap}) {
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      color: AppColors.backgroundLight.withValues(alpha: 0.72),
-      borderRadius: BorderRadius.circular(10),
-      onPressed: onTap,
-      child: Text(
-        label,
-        style: AppTypography.mono.copyWith(
-          fontSize: 10,
-          color: AppColors.primaryOrange,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
-    );
-  }
-
-  Widget _emptyCard(String text) {
-    return GlassCard(
-      padding: const EdgeInsets.all(14),
-      borderRadius: 12,
-      child: Text(
-        text,
-        style: AppTypography.mono.copyWith(
-          fontSize: 10,
-          color: AppColors.tertiaryLabel,
-        ),
-      ),
-    );
-  }
-}
-
-// Recovered class _IosAppSuggestion @ 2026-04-15T15:08:58.030Z
-class _IosAppSuggestion {
-  final String label;
-  final String bundleIdentifier;
-  final List<String> keywords;
-
-  const _IosAppSuggestion({
-    required this.label,
-    required this.bundleIdentifier,
-    this.keywords = const [],
-  });
 }

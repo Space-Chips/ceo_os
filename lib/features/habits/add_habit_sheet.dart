@@ -4,16 +4,24 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Colors;
 import 'package:provider/provider.dart';
 
-import '../../components/components.dart';
+import '../../core/access/paid_feature.dart';
+import '../../core/access/paywall_launcher.dart';
+import '../../core/access/plan_limit.dart';
 import '../../core/providers/habit_provider.dart';
+import '../../core/providers/language_provider.dart';
 import '../../core/repositories/feature_repository.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
+import 'create_goal_sheet.dart';
 
 class AddHabitSheet extends StatefulWidget {
   final Map<String, String>? preset;
 
-  const AddHabitSheet({super.key, this.preset});
+  /// Preselects this goal when the sheet opens (e.g. "+ Add habit" from a
+  /// goal card).
+  final String? initialGoal;
+
+  const AddHabitSheet({super.key, this.preset, this.initialGoal});
 
   @override
   State<AddHabitSheet> createState() => _AddHabitSheetState();
@@ -22,236 +30,229 @@ class AddHabitSheet extends StatefulWidget {
 class _AddHabitSheetState extends State<AddHabitSheet> {
   final FeatureRepository _featureRepository = FeatureRepository();
   final TextEditingController _habitNameCtrl = TextEditingController();
-  final TextEditingController _goalCtrl = TextEditingController();
-  final TextEditingController _goalNoteCtrl = TextEditingController();
 
-  static const String _goalSeparator = '|||';
-  static const List<String> _goalIcons = [
-    'target',
-    'briefcase',
-    'bolt',
-    'book',
-    'heart',
-    'dumbbell',
-    'chart',
-    'star',
-  ];
+  static const Map<String, String> _presetCategoryKeys = {
+    'LIFE': 'l16_habit_cat_life',
+    'HEALTH': 'l16_habit_cat_health',
+    'SPORTS': 'l16_habit_cat_sports',
+    'MINDSET': 'l16_habit_cat_mindset',
+  };
 
   static const Map<String, List<Map<String, String>>> _presetCategories = {
     'LIFE': [
       {
-        'title': 'Daily Check-in',
-        'quote': 'Try a little harder to be a little better',
+        'title': 'l16_habit_daily_check_in',
+        'quote': 'l16_habit_daily_check_in_quote',
         'icon': 'check',
       },
       {
-        'title': 'Learn Musical Instruments',
-        'quote': 'Get some inspirations from your own melody',
+        'title': 'l16_habit_learn_musical_instruments',
+        'quote': 'l16_habit_learn_musical_instruments_quote',
         'icon': 'music',
       },
       {
-        'title': 'Listen to Music',
-        'quote': 'Get in the right mood',
+        'title': 'l16_habit_listen_to_music',
+        'quote': 'l16_habit_listen_to_music_quote',
         'icon': 'headphones',
       },
       {
-        'title': 'Watch a Movie',
-        'quote': 'Experience life in another way',
+        'title': 'l16_habit_watch_a_movie',
+        'quote': 'l16_habit_watch_a_movie_quote',
         'icon': 'film',
       },
       {
-        'title': 'Reduce Screen Time',
-        'quote': 'Disconnect from the phone and reconnect to...',
+        'title': 'l16_habit_reduce_screen_time',
+        'quote': 'l16_habit_reduce_screen_time_quote',
         'icon': 'phone_off',
       },
       {
-        'title': 'Learn new words',
-        'quote': 'Small number, big result',
+        'title': 'l16_habit_learn_new_words',
+        'quote': 'l16_habit_learn_new_words_quote',
         'icon': 'book',
       },
       {
-        'title': 'Learn a new language',
-        'quote': 'Open up a new window to look at the world',
+        'title': 'l16_habit_learn_a_new_language',
+        'quote': 'l16_habit_learn_a_new_language_quote',
         'icon': 'globe',
       },
       {
-        'title': 'Read',
-        'quote': 'A chapter a day will light your way',
+        'title': 'l16_habit_read',
+        'quote': 'l16_habit_read_quote',
         'icon': 'book_open',
       },
       {
-        'title': 'Write',
-        'quote': 'Note down some inspirations',
+        'title': 'l16_habit_write',
+        'quote': 'l16_habit_write_quote',
         'icon': 'pencil',
       },
       {
-        'title': 'Keep a Diary',
-        'quote': 'Keep a diary and someday it will keep you',
+        'title': 'l16_habit_keep_a_diary',
+        'quote': 'l16_habit_keep_a_diary_quote',
         'icon': 'notebook',
       },
       {
-        'title': 'Track expenses',
-        'quote': 'Get some financial wisdom',
+        'title': 'l16_habit_track_expenses',
+        'quote': 'l16_habit_track_expenses_quote',
         'icon': 'money',
       },
       {
-        'title': 'Connect a Loved One',
-        'quote': 'It\'s always good to get in touch',
+        'title': 'l16_habit_connect_a_loved_one',
+        'quote': 'l16_habit_connect_a_loved_one_quote',
         'icon': 'heart',
       },
       {
-        'title': 'No Video Games',
-        'quote': 'Break free from game addiction',
+        'title': 'l16_habit_no_video_games',
+        'quote': 'l16_habit_no_video_games_quote',
         'icon': 'game_controller_off',
       },
       {
-        'title': 'Help Others',
-        'quote': 'It is better to give than to take',
+        'title': 'l16_habit_help_others',
+        'quote': 'l16_habit_help_others_quote',
         'icon': 'hand_heart',
       },
       {
-        'title': 'Take photos',
-        'quote': 'Capture your happy moments',
+        'title': 'l16_habit_take_photos',
+        'quote': 'l16_habit_take_photos_quote',
         'icon': 'camera',
       },
       {
-        'title': 'Clean up',
-        'quote': 'Ready for best productivity',
+        'title': 'l16_habit_clean_up',
+        'quote': 'l16_habit_clean_up_quote',
         'icon': 'broom',
       },
       {
-        'title': 'Do Housework',
-        'quote': 'Live away from a mess',
+        'title': 'l16_habit_do_housework',
+        'quote': 'l16_habit_do_housework_quote',
         'icon': 'home',
       },
       {
-        'title': 'Water Flowers',
-        'quote': 'Every flower is a soul blossoming in nature',
+        'title': 'l16_habit_water_flowers',
+        'quote': 'l16_habit_water_flowers_quote',
         'icon': 'flower',
       },
       {
-        'title': 'Walk the Dog',
-        'quote': 'Happiness Is a long walk with your dog',
+        'title': 'l16_habit_walk_the_dog',
+        'quote': 'l16_habit_walk_the_dog_quote',
         'icon': 'dog',
       },
       {
-        'title': 'Be a Good Cat Keeper',
-        'quote': 'Comfort yourself by comforting your cat',
+        'title': 'l16_habit_be_a_good_cat_keeper',
+        'quote': 'l16_habit_be_a_good_cat_keeper_quote',
         'icon': 'cat',
       },
       {
-        'title': 'Watch a Documentary',
-        'quote': 'Explore the magic and the unknown world',
+        'title': 'l16_habit_watch_a_documentary',
+        'quote': 'l16_habit_watch_a_documentary_quote',
         'icon': 'tv',
       },
       {
-        'title': 'Get News Updates',
-        'quote': 'Stay-informed about the world',
+        'title': 'l16_habit_get_news_updates',
+        'quote': 'l16_habit_get_news_updates_quote',
         'icon': 'newspaper',
       },
-      {'title': 'Watch TV Shows', 'quote': 'Spice up your life', 'icon': 'tv'},
+      {'title': 'l16_habit_watch_tv_shows', 'quote': 'l16_habit_watch_tv_shows_quote', 'icon': 'tv'},
       {
-        'title': 'Watch Soap Opera',
-        'quote': 'Stop thinking, just have fun',
+        'title': 'l16_habit_watch_soap_opera',
+        'quote': 'l16_habit_watch_soap_opera_quote',
         'icon': 'tv',
       },
     ],
     'HEALTH': [
       {
-        'title': 'Take Medicine',
-        'quote': 'Never forget to take your pills again',
+        'title': 'l16_habit_take_medicine',
+        'quote': 'l16_habit_take_medicine_quote',
         'icon': 'pill',
       },
       {
-        'title': 'Take Care of Eyes',
-        'quote': 'Eyes are windows to the soul',
+        'title': 'l16_habit_take_care_of_eyes',
+        'quote': 'l16_habit_take_care_of_eyes_quote',
         'icon': 'eye',
       },
       {
-        'title': 'Brush Teeth',
-        'quote': 'Teeth are always in style',
+        'title': 'l16_habit_brush_teeth',
+        'quote': 'l16_habit_brush_teeth_quote',
         'icon': 'smile',
       },
-      {'title': 'Take a Shower', 'quote': 'Wash off the day', 'icon': 'drop'},
+      {'title': 'l16_habit_take_a_shower', 'quote': 'l16_habit_take_a_shower_quote', 'icon': 'drop'},
       {
-        'title': 'Do Skincare',
-        'quote': 'May your day be as flawless as your skin',
+        'title': 'l16_habit_do_skincare',
+        'quote': 'l16_habit_do_skincare_quote',
         'icon': 'sparkles',
       },
       {
-        'title': 'Keep fit',
-        'quote': 'Keep fit for your life, not just for summer',
+        'title': 'l16_habit_keep_fit',
+        'quote': 'l16_habit_keep_fit_quote',
         'icon': 'fitness',
       },
       {
-        'title': 'Quit Smoking',
-        'quote': 'Smoke away from worries, not your lungs',
+        'title': 'l16_habit_quit_smoking',
+        'quote': 'l16_habit_quit_smoking_quote',
         'icon': 'smoke_off',
       },
       {
-        'title': 'Quit alcohol',
-        'quote': 'Stay clean headed',
+        'title': 'l16_habit_quit_alcohol',
+        'quote': 'l16_habit_quit_alcohol_quote',
         'icon': 'no_drink',
       },
     ],
     'SPORTS': [
-      {'title': 'Swim', 'quote': 'Let waves be your company', 'icon': 'waves'},
+      {'title': 'l16_habit_swim', 'quote': 'l16_habit_swim_quote', 'icon': 'waves'},
       {
-        'title': 'Exercise',
-        'quote': 'Energize your body and sharpen your mind',
+        'title': 'l16_habit_exercise',
+        'quote': 'l16_habit_exercise_quote',
         'icon': 'dumbell',
       },
-      {'title': 'Take a Walk', 'quote': 'Walkers live longer', 'icon': 'walk'},
+      {'title': 'l16_habit_take_a_walk', 'quote': 'l16_habit_take_a_walk_quote', 'icon': 'walk'},
       {
-        'title': 'Stand',
-        'quote': 'See this world from another perspective',
+        'title': 'l16_habit_stand',
+        'quote': 'l16_habit_stand_quote',
         'icon': 'stand',
       },
       {
-        'title': 'Do Neck Exercises',
-        'quote': 'For a healthier and more beautiful neck',
+        'title': 'l16_habit_do_neck_exercises',
+        'quote': 'l16_habit_do_neck_exercises_quote',
         'icon': 'body',
       },
     ],
     'MINDSET': [
       {
-        'title': 'Complain Less',
-        'quote': 'Complain never makes anything better',
+        'title': 'l16_habit_complain_less',
+        'quote': 'l16_habit_complain_less_quote',
         'icon': 'mouth_off',
       },
       {
-        'title': 'Self Reflection',
-        'quote': 'Pain plus reflection equals progress',
+        'title': 'l16_habit_self_reflection',
+        'quote': 'l16_habit_self_reflection_quote',
         'icon': 'mirror',
       },
       {
-        'title': 'Plan your day',
-        'quote': 'Today is going to be a positive day',
+        'title': 'l16_habit_plan_your_day',
+        'quote': 'l16_habit_plan_your_day_quote',
         'icon': 'calendar',
       },
       {
-        'title': 'Stay Positive',
-        'quote': "Tough times don't last, but tough people do",
+        'title': 'l16_habit_stay_positive',
+        'quote': 'l16_habit_stay_positive_quote',
         'icon': 'sun',
       },
       {
-        'title': 'Groom Yourself',
-        'quote': 'Dress the way you want to be addressed',
+        'title': 'l16_habit_groom_yourself',
+        'quote': 'l16_habit_groom_yourself_quote',
         'icon': 'shirt',
       },
       {
-        'title': 'No Dirty Words',
-        'quote': 'You are what you say',
+        'title': 'l16_habit_no_dirty_words',
+        'quote': 'l16_habit_no_dirty_words_quote',
         'icon': 'chat_off',
       },
       {
-        'title': 'Say I Love You',
-        'quote': 'Most powerful three words',
+        'title': 'l16_habit_say_i_love_you',
+        'quote': 'l16_habit_say_i_love_you_quote',
         'icon': 'heart_text',
       },
       {
-        'title': 'Smile to yourself',
-        'quote': 'Good luck comes to you when you smile',
+        'title': 'l16_habit_smile_to_yourself',
+        'quote': 'l16_habit_smile_to_yourself_quote',
         'icon': 'smile_face',
       },
     ],
@@ -270,7 +271,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
         .expand(
           (entry) => entry.value.map(
             (item) => _HabitPresetItem(
-              category: entry.key,
+              category: _presetCategoryKeys[entry.key] ?? entry.key,
               title: item['title'] ?? '',
               quote: item['quote'] ?? '',
               icon: item['icon'] ?? 'check',
@@ -283,11 +284,12 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
   @override
   void initState() {
     super.initState();
+    _selectedGoal = widget.initialGoal;
     _loadGoals();
     if (widget.preset != null) {
       _applyPreset(
         _HabitPresetItem(
-          category: 'PRESET',
+          category: 'l16_habit_cat_preset',
           title: widget.preset!['title'] ?? '',
           quote: widget.preset!['quote'] ?? '',
           icon: widget.preset!['icon'] ?? 'check',
@@ -301,188 +303,26 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
     if (!mounted) return;
     setState(() {
       _goals = objectives
-          .map((o) => _parseGoalName(o.title))
+          .map((o) => parseGoalName(o.title))
           .where((t) => t.isNotEmpty)
           .toList();
+      if (_selectedGoal != null && !_goals.contains(_selectedGoal)) {
+        _selectedGoal = null;
+      }
+      // With a single goal there is nothing to choose — preselect it so the
+      // habit form is never silently invalid.
+      if (_selectedGoal == null && _goals.length == 1) {
+        _selectedGoal = _goals.first;
+      }
     });
   }
 
-  String _parseGoalName(String? rawTitle) {
-    final raw = (rawTitle ?? '').trim();
-    if (raw.isEmpty) return '';
-    return raw.split(_goalSeparator).first.trim();
-  }
-
-  String _serializeGoal({
-    required String name,
-    String icon = '',
-    String note = '',
-  }) {
-    final cleanName = name.replaceAll(_goalSeparator, ' ').trim();
-    final cleanIcon = icon.replaceAll(_goalSeparator, ' ').trim();
-    final cleanNote = note.replaceAll(_goalSeparator, ' ').trim();
-    if (cleanIcon.isEmpty && cleanNote.isEmpty) return cleanName;
-    return '$cleanName$_goalSeparator$cleanIcon$_goalSeparator$cleanNote';
-  }
-
-  Future<void> _createGoal({required String icon, required String note}) async {
-    final title = _goalCtrl.text.trim();
-    if (title.isEmpty) return;
-    await _featureRepository.createObjective(
-      _serializeGoal(name: title, icon: icon, note: note),
-    );
-    _goalCtrl.clear();
-    _goalNoteCtrl.clear();
+  Future<void> _showCreateGoalDialog() async {
+    final created = await showCreateGoalSheet(context);
+    if (created == null || !mounted) return;
     await _loadGoals();
     if (!mounted) return;
-    setState(() => _selectedGoal = title);
-    Navigator.of(context).pop();
-  }
-
-  void _showCreateGoalDialog() {
-    _goalCtrl.clear();
-    _goalNoteCtrl.clear();
-    var selectedIcon = 'target';
-    var creating = false;
-
-    showCupertinoModalPopup(
-      context: context,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setModalState) => SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: _sheetDecoration(),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Create Goal',
-                    style: AppTypography.title2.copyWith(
-                      fontSize: 18,
-                      color: AppColors.label,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _sheetTextField(
-                    controller: _goalCtrl,
-                    placeholder: 'Goal name (required)',
-                    autofocus: true,
-                  ),
-                  const SizedBox(height: 12),
-                  _sheetTextField(
-                    controller: _goalNoteCtrl,
-                    placeholder: 'Small precision (optional)',
-                    maxLines: 2,
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Icon (optional)',
-                    style: AppTypography.overline.copyWith(
-                      fontSize: 12,
-                      letterSpacing: 2,
-                      color: AppColors.secondaryLabel.withValues(alpha: 0.6),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
-                    children: _goalIcons.map((iconName) {
-                      final selected = selectedIcon == iconName;
-                      return _MiniPressScale(
-                        onTap: () =>
-                            setModalState(() => selectedIcon = iconName),
-                        child: Container(
-                          width: 52,
-                          height: 52,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            color: selected
-                                ? AppColors.white.withValues(alpha: 0.1)
-                                : AppColors.white.withValues(alpha: 0.04),
-                            border: Border.all(
-                              color: selected
-                                  ? AppColors.selectionOutline
-                                  : AppColors.white.withValues(alpha: 0.08),
-                              width: 1,
-                            ),
-                          ),
-                          child: Icon(
-                            _goalIconData(iconName),
-                            size: 30,
-                            color: selected
-                                ? AppColors.accentIcon
-                                : AppColors.secondaryLabel,
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _SheetActionButton(
-                          label: 'Cancel',
-                          dark: true,
-                          onPressed: creating
-                              ? null
-                              : () => Navigator.of(sheetContext).pop(),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _SheetActionButton(
-                          label: creating ? 'Creating...' : 'Create',
-                          onPressed: creating
-                              ? null
-                              : () async {
-                                  if (_goalCtrl.text.trim().isEmpty) return;
-                                  setModalState(() => creating = true);
-                                  await _createGoal(
-                                    icon: selectedIcon,
-                                    note: _goalNoteCtrl.text.trim(),
-                                  );
-                                },
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  IconData _goalIconData(String? iconName) {
-    switch ((iconName ?? '').toLowerCase()) {
-      case 'briefcase':
-        return CupertinoIcons.briefcase;
-      case 'bolt':
-        return CupertinoIcons.bolt;
-      case 'book':
-        return CupertinoIcons.book;
-      case 'heart':
-        return CupertinoIcons.heart;
-      case 'dumbbell':
-        return CupertinoIcons.sportscourt;
-      case 'chart':
-        return CupertinoIcons.chart_bar;
-      case 'star':
-        return CupertinoIcons.star;
-      case 'target':
-      default:
-        return CupertinoIcons.scope;
-    }
+    setState(() => _selectedGoal = created);
   }
 
   IconData _presetIcon(String iconName) {
@@ -565,21 +405,54 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
     }
   }
 
+  String _t(String key) => context.read<LanguageProvider>().t(key);
+
   void _applyPreset(_HabitPresetItem preset) {
     setState(() {
-      _habitNameCtrl.text = preset.title;
+      _habitNameCtrl.text = _t(preset.title);
       _selectedIcon = preset.icon;
-      _selectedQuote = preset.quote;
+      _selectedQuote = _t(preset.quote);
     });
   }
 
-  bool get _canCreate =>
-      _habitNameCtrl.text.trim().isNotEmpty &&
-      _selectedGoal != null &&
-      (_isDaily || _selectedWeekdays.isNotEmpty);
+  String? get _missingRequirement {
+    if (_habitNameCtrl.text.trim().isEmpty) {
+      return _t('l16_enter_a_habit_name');
+    }
+    if (_selectedGoal == null) {
+      return _t('l16_select_a_goal_to_attach_this');
+    }
+    if (!_isDaily && _selectedWeekdays.isEmpty) {
+      return _t('l16_choose_daily_or_pick_at_least');
+    }
+    return null;
+  }
 
   Future<void> _addHabit() async {
-    if (_saving || !_canCreate) return;
+    if (_saving) return;
+    final missing = _missingRequirement;
+    debugPrint('[HABIT⚑ui] _addHabit tap: missing=$missing goal="$_selectedGoal" '
+        'daily=$_isDaily days=$_selectedWeekdays name="${_habitNameCtrl.text.trim()}"');
+    if (missing != null) {
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (dialogCtx) => CupertinoAlertDialog(
+          title: Text(_t('l16_almost_there')),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(missing),
+          ),
+          actions: [
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: Text(_t('ok')),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     setState(() => _saving = true);
     final result = await context.read<HabitProvider>().createHabit(
       _habitNameCtrl.text.trim(),
@@ -594,24 +467,34 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
 
     if (!mounted) return;
     setState(() => _saving = false);
-    if (!result.allowed) {
-      await showPremiumGateDialog(context, result);
-      return;
+    debugPrint('[HABIT⚑ui] createHabit returned ${result.name}');
+    switch (result) {
+      case PlanWriteResult.saved:
+        Navigator.of(context).pop();
+      case PlanWriteResult.refusedByPlan:
+        await showPaywall(context, feature: PaidFeature.habits);
+      case PlanWriteResult.failed:
+        // Not a plan matter: the sheet stays open so the habit can be retried.
+        break;
     }
-    Navigator.of(context).pop();
   }
 
   @override
   void dispose() {
     _habitNameCtrl.dispose();
-    _goalCtrl.dispose();
-    _goalNoteCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final days = const ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+    final isFr = context
+        .watch<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
+    final days = isFr
+        ? const ['L', 'M', 'M', 'J', 'V', 'S', 'D']
+        : const ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
     final media = MediaQuery.of(context);
 
     return BackdropFilter(
@@ -650,7 +533,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    'Create Habit',
+                    _t('l16_create_habit'),
                     style: AppTypography.mono.copyWith(
                       fontSize: 22,
                       fontWeight: FontWeight.w900,
@@ -664,7 +547,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _sectionLabel('Goal'),
+                        _sectionLabel(_t('l16_goal')),
                         const SizedBox(height: 8),
                         if (_goals.isEmpty)
                           Container(
@@ -678,7 +561,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    'Create a goal first to attach this habit.',
+                                    _t('l16_create_a_goal_first_to_attach'),
                                     style: AppTypography.footnote.copyWith(
                                       fontSize: 13,
                                       color: AppColors.secondaryLabel,
@@ -687,7 +570,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                                 ),
                                 const SizedBox(width: 12),
                                 _InlineTextAction(
-                                  label: '+ Create Goal',
+                                  label: _t('l16_create_goal'),
                                   onTap: _showCreateGoalDialog,
                                 ),
                               ],
@@ -734,20 +617,20 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                         if (_goals.isNotEmpty) ...[
                           const SizedBox(height: 10),
                           _InlineTextAction(
-                            label: '+ Create Goal',
+                            label: _t('l16_create_goal'),
                             onTap: _showCreateGoalDialog,
                           ),
                         ],
                         const SizedBox(height: 18),
                         _sheetTextField(
                           controller: _habitNameCtrl,
-                          placeholder: 'Habit name (required)',
+                          placeholder: _t('l16_habit_name_required'),
                           autofocus: widget.preset == null,
                           onChanged: (_) => setState(() {}),
                         ),
                         const SizedBox(height: 18),
                         Text(
-                          'Schedule',
+                          _t('l16_schedule'),
                           style: AppTypography.overline.copyWith(
                             fontSize: 12,
                             letterSpacing: 2,
@@ -804,7 +687,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                                     ),
                                     const SizedBox(width: 10),
                                     Text(
-                                      'Daily',
+                                      _t('l16_daily'),
                                       style: AppTypography.body.copyWith(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w600,
@@ -819,7 +702,10 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                                 spacing: 8,
                                 runSpacing: 8,
                                 children: List.generate(7, (index) {
-                                  final day = index + 1;
+                                  // Store day-of-week as 0=Sun..6=Sat to match
+                                  // the grid (day.weekday % 7) and the SQL
+                                  // extract(dow). index 0..6 = Mon..Sun.
+                                  final day = (index + 1) % 7;
                                   final selected = _selectedWeekdays.contains(day);
                                   final disabled = _isDaily;
                                   return _MiniPressScale(
@@ -872,7 +758,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                         ),
                         const SizedBox(height: 18),
                         Text(
-                          'Preset habits',
+                          _t('l16_preset_habits'),
                           style: AppTypography.overline.copyWith(
                             fontSize: 12,
                             letterSpacing: 2,
@@ -917,7 +803,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                                             CrossAxisAlignment.start,
                                         children: [
                                           Text(
-                                            preset.title,
+                                            _t(preset.title),
                                             style: AppTypography.body.copyWith(
                                               fontSize: 15,
                                               fontWeight: FontWeight.w600,
@@ -926,7 +812,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                                           ),
                                           const SizedBox(height: 4),
                                           Text(
-                                            preset.quote,
+                                            _t(preset.quote),
                                             maxLines: 2,
                                             overflow: TextOverflow.ellipsis,
                                             style: AppTypography.footnote.copyWith(
@@ -940,7 +826,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                                     ),
                                     const SizedBox(width: 10),
                                     Text(
-                                      preset.category,
+                                      _t(preset.category).toUpperCase(),
                                       style: AppTypography.caption1.copyWith(
                                         fontSize: 10,
                                         color: AppColors.tertiaryLabel
@@ -971,7 +857,7 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                             ? null
                             : () => Navigator.of(context).pop(),
                         child: Text(
-                          'Cancel',
+                          _t('cancel'),
                           style: AppTypography.mono.copyWith(
                             fontSize: 14,
                             color: AppColors.label,
@@ -986,9 +872,11 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(14),
-                        onPressed: _canCreate && !_saving ? _addHabit : null,
+                        onPressed: _saving ? null : _addHabit,
                         child: Text(
-                          _saving ? 'Creating…' : 'Create',
+                          _saving
+                              ? (_t('creating'))
+                              : (_t('create')),
                           style: AppTypography.mono.copyWith(
                             fontSize: 14,
                             color: Colors.black,
@@ -1017,27 +905,6 @@ class _AddHabitSheetState extends State<AddHabitSheet> {
     ),
   );
 
-  BoxDecoration _sheetDecoration() {
-    return BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [AppColors.cardBackgroundAlt, AppColors.cardBase],
-      ),
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(
-        color: AppColors.border.withValues(alpha: 0.30),
-        width: 0.5,
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: AppColors.glassShadow.withValues(alpha: 0.24),
-          blurRadius: 26,
-          offset: const Offset(0, 10),
-        ),
-      ],
-    );
-  }
 }
 
 class _HabitPresetItem {
@@ -1108,58 +975,6 @@ class _InlineTextAction extends StatelessWidget {
           fontSize: 13,
           color: AppColors.accentIcon,
           fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-class _SheetActionButton extends StatelessWidget {
-  final String label;
-  final VoidCallback? onPressed;
-  final bool dark;
-
-  const _SheetActionButton({
-    required this.label,
-    required this.onPressed,
-    this.dark = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return _MiniPressScale(
-      onTap: onPressed,
-      child: Opacity(
-        opacity: onPressed == null ? 0.45 : 1,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-          decoration: BoxDecoration(
-            gradient: dark
-                ? null
-                : LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: AppColors.buttonGradient,
-                  ),
-            color: dark ? AppColors.white.withValues(alpha: 0.06) : null,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: dark
-                  ? AppColors.white.withValues(alpha: 0.08)
-                  : AppColors.white.withValues(alpha: 0.14),
-              width: 1,
-            ),
-          ),
-          child: Text(
-            label,
-            textAlign: TextAlign.center,
-            style: AppTypography.callout.copyWith(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              color: dark ? AppColors.label : AppColors.onAccent,
-            ),
-          ),
         ),
       ),
     );

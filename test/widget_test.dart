@@ -32,9 +32,7 @@ void main() {
         value: language,
         child: const CupertinoApp(
           home: CupertinoPageScaffold(
-            child: SafeArea(
-              child: AuthTrustFooter(),
-            ),
+            child: SafeArea(child: AuthTrustFooter()),
           ),
         ),
       ),

@@ -1,97 +1,90 @@
 import 'package:flutter/cupertino.dart';
 
+import '../../../components/glass_card.dart';
 import '../../../components/liquid_button.dart';
+import '../../../components/typing_narrator.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
-import '../control_center_setup_models.dart';
+import '../../tasks/task_importance_theme.dart';
+import 'module_demos.dart';
 
+/// The dashboard, walked through card by card.
+///
+/// This is the screen they will open every morning, so it is drawn the same way
+/// as the per-app demos: the real `features/dashboard/dashboard_screen.dart`,
+/// copied metric for metric onto a phone-width canvas. Nothing here is an
+/// approximation — it *is* the dashboard, playing.
+///
+/// The full dashboard is taller than a phone, so the canvas scrolls itself to
+/// the card being talked about, exactly like a thumb would.
 class DashboardWidgetsScreen extends StatelessWidget {
-  final ControlCenterSetupState state;
-  final void Function(DashboardWidget widget) onToggle;
   final VoidCallback onContinue;
+
+  /// Narrates a phase into the host's conversation.
+  ///
+  /// Takes the line unsaid — a [NarratedLine] — rather than a sentence: the
+  /// host keeps the whole conversation so it can re-read it in the other
+  /// language, and a phase handed over as finished text would be the one line
+  /// stuck in the language it was first said in.
+  final void Function(String key, NarratedLine line) onNarrate;
+  final bool isFr;
 
   const DashboardWidgetsScreen({
     super.key,
-    required this.state,
-    required this.onToggle,
     required this.onContinue,
+    required this.onNarrate,
+    required this.isFr,
   });
+
+  /// The goal of this walkthrough: the user leaves knowing what to do with this
+  /// screen every morning.
+  ///
+  /// One idea per line, no commentary, no selling. Each line names the next
+  /// thing that happens on screen — nothing else.
+  List<String> _linesFor(bool isFr) => isFr
+      ? const [
+          'Ton dashboard. C\'est ce que tu ouvres le matin.',
+          'Les habitudes d\'hier.',
+          'Celles du jour se cochent ici.',
+          'Et ton agenda.',
+        ]
+      : const [
+          'Your dashboard. This is what you open in the morning.',
+          'Yesterday\'s habits.',
+          'Today\'s get ticked here.',
+          'And your calendar.',
+        ];
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Ton dashboard rassemble tout',
-            style: AppTypography.largeTitle.copyWith(
-              fontSize: 30,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.9,
-              color: AppColors.label,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Un espace dédié — habits, tâches, agenda et stats. Toujours à portée.',
-            style: AppTypography.subhead.copyWith(
-              color: AppColors.secondaryLabel.withValues(alpha: 0.72),
-              height: 1.35,
-            ),
-          ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 10),
           Expanded(
-            child: SingleChildScrollView(
-              physics: const BouncingScrollPhysics(),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const _DashboardHeroCard(),
-                  const SizedBox(height: 14),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 3,
-                          height: 14,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(2),
-                            color: AppColors.secondaryLabel.withValues(
-                              alpha: 0.55,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Contenu du dashboard',
-                          style: AppTypography.overline.copyWith(
-                            fontSize: 12,
-                            color: AppColors.secondaryLabel.withValues(
-                              alpha: 0.72,
-                            ),
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0.4,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  const _TasksCard(),
-                  const SizedBox(height: 12),
-                  const _HabitsTodayCard(),
-                  const SizedBox(height: 12),
-                  const _ScheduleCard(),
-                ],
+            child: DemoPlayback(
+              phaseCount: 4,
+              // Sized per phase: the last one says four words and scrolls a
+              // little, so it has no business lasting as long as the first.
+              phaseWeights: demoPhaseWeights(
+                lines: _linesFor(isFr),
+                gestureEnds: const [1, 1, 1, 1],
+              ),
+              replayLabel: isFr ? 'Revoir' : 'Watch again',
+              onPhaseChanged: (i) =>
+                  onNarrate('dash-widgets:$i', (isFr) => _linesFor(isFr)[i]),
+              builder: (context, clock) => DemoFrame(
+                canvasHeight: _DashboardCanvas.viewportHeight,
+                pulse: clock.blink,
+                child: _DashboardCanvas(clock: clock, isFr: isFr),
               ),
             ),
           ),
           const SizedBox(height: 12),
           LiquidButton(
-            label: 'Entrer dans mon centre',
+            label: isFr ? 'Entrer dans mon centre' : 'Enter my center',
             onPressed: onContinue,
           ),
         ],
@@ -100,506 +93,722 @@ class DashboardWidgetsScreen extends StatelessWidget {
   }
 }
 
-class _DashboardHeroCard extends StatelessWidget {
-  const _DashboardHeroCard();
+/// A faithful replay of `features/dashboard/dashboard_screen.dart`, in the state
+/// a returning user sees it: yesterday's habits still to validate, so the Wake
+/// Score card and the priorities header are both present.
+class _DashboardCanvas extends StatelessWidget {
+  static const double viewportHeight = 820;
+
+  /// Scroll offset held during each phase, so the card being talked about sits
+  /// just under the floating top bar. Confirming yesterday removes that card,
+  /// which pulls everything below it up — hence the offsets stop moving after
+  /// phase 2.
+  static const List<double> _scrollByPhase = [0, 219, 219, 241];
+
+  final DemoClock clock;
+  final bool isFr;
+
+  const _DashboardCanvas({required this.clock, required this.isFr});
+
+  List<_Task> get _tasks => isFr
+      ? const [
+          _Task('Finir le pitch deck', 'crucial', '1 heure'),
+          _Task('Rappeler le client', 'average', '30m'),
+        ]
+      : const [
+          _Task('Finish the pitch deck', 'crucial', '1 hour'),
+          _Task('Call the client back', 'average', '30m'),
+        ];
+
+  List<String> get _yesterdayHabits => isFr
+      ? const ['30 min de sport', 'Lecture 20 min']
+      : const ['30 min workout', 'Read 20 min'];
+
+  List<String> get _todayHabits => _yesterdayHabits;
+
+  /// Moves between the held offsets over the first third of each phase, so the
+  /// scroll reads as a deliberate thumb rather than a jump cut.
+  double get _scrollOffset {
+    final phase = clock.phase;
+    if (phase == 0) return _scrollByPhase.first;
+    final from = _scrollByPhase[phase - 1];
+    final to = _scrollByPhase[phase];
+    final t = Curves.easeInOutCubic.transform(clock.slice(phase, 0, 0.35));
+    return from + (to - from) * t;
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(26, 28, 26, 30),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(28),
-        color: AppColors.cardBackgroundStrong.withValues(alpha: 0.42),
-        border: Border.all(
-          color: AppColors.border.withValues(alpha: 0.30),
-          width: 0.5,
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+    // Yesterday's two habits get ticked one after the other, then confirmed —
+    // and confirming makes the card leave, like it does in the app.
+    final tickFirst = clock.slice(1, 0.24, 0.36) > 0.5;
+    final tickSecond = clock.slice(1, 0.44, 0.56) > 0.5;
+    final confirmed = clock.slice(1, 0.76, 1);
+    final habitMarked = clock.slice(2, 0.45, 1) > 0.5;
+
+    return ClipRect(
+      child: Stack(
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Dashboard',
-                  style: AppTypography.largeTitle.copyWith(
-                    fontSize: 34,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.label,
-                    letterSpacing: -0.7,
-                  ),
-                ),
-                const SizedBox(height: 22),
-                Row(
-                  children: [
-                    _miniStat('3', 'Tâches'),
-                    const SizedBox(width: 20),
-                    _miniStat('4', 'Habits'),
-                    const SizedBox(width: 20),
-                    Expanded(child: _miniStat('2', 'Événements')),
+          // The real screen paints a cool radial wash in the top-right corner.
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(0.92, -0.96),
+                  radius: 0.44,
+                  colors: [
+                    const Color(0xFF5078FF).withValues(alpha: 0.12),
+                    CupertinoColors.transparent,
                   ],
+                  stops: const [0, 1],
                 ),
-              ],
+              ),
             ),
           ),
-          const SizedBox(width: 16),
-          const _ScoreRing(score: 87),
+          Transform.translate(
+            offset: Offset(0, -_scrollOffset),
+            // The full dashboard is taller than the phone — let the column run
+            // past the viewport and let the ClipRect above crop it, which is
+            // what a real scroll view does.
+            child: OverflowBox(
+              alignment: Alignment.topCenter,
+              maxHeight: double.infinity,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 88, 20, 120),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Control Center',
+                      style: AppTypography.largeTitle.copyWith(
+                        fontSize: 42,
+                        height: 0.95,
+                        letterSpacing: -1.4,
+                        color: AppColors.label,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 28),
+                    _wakeScoreCard(confirmed),
+                    const SizedBox(height: 18),
+                    // Confirming clears the card away and everything below
+                    // rises into its place — the payoff of the tap.
+                    ClipRect(
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        heightFactor: 1 - confirmed,
+                        child: Opacity(
+                          opacity: 1 - confirmed,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 18),
+                            child: DemoSpotlight(
+                              strength: clock.hold(1, 0.1, 1, 0.76),
+                              radius: 22,
+                              // The card is revealed through a height clip, so
+                              // there is no room above it for a ring to inflate
+                              // into — it would come out with its top cut off.
+                              inflate: const EdgeInsets.fromLTRB(5, 0, 5, 5),
+                              child: _yesterdayValidationCard(
+                                tickFirst,
+                                tickSecond,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    _prioritiesCard(),
+                    const SizedBox(height: 18),
+                    DemoSpotlight(
+                      strength: clock.hold(2, 0.1, 3, 0),
+                      radius: 24,
+                      child: _todayHabitsCard(habitMarked),
+                    ),
+                    const SizedBox(height: 18),
+                    DemoSpotlight(
+                      strength: clock.hold(3, 0.15, 3, 1),
+                      radius: 24,
+                      child: _todayScheduleCard(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          // The top bar floats over the scroll on the real screen.
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+              child: _topBar(),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _miniStat(String value, String label) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  // --- chrome --------------------------------------------------------------
+
+  Widget _topBar() {
+    return Row(
       children: [
-        Text(
-          value,
-          style: AppTypography.largeTitle.copyWith(
-            fontSize: 27,
-            fontWeight: FontWeight.w800,
-            color: AppColors.label,
-            height: 1,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          child: Row(
+            children: [
+              Icon(
+                CupertinoIcons.arrow_left,
+                size: 21,
+                color: AppColors.secondaryLabel,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                isFr ? 'Accueil' : 'Home',
+                style: AppTypography.subhead.copyWith(
+                  fontSize: 14,
+                  color: AppColors.secondaryLabel.withValues(alpha: 0.72),
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 5),
-        Text(
-          label,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: AppTypography.caption1.copyWith(
-            fontSize: 12,
-            color: AppColors.tertiaryLabel,
-            fontWeight: FontWeight.w500,
-            height: 1.15,
+        const Spacer(),
+        Icon(CupertinoIcons.refresh, size: 18, color: AppColors.tertiaryLabel),
+      ],
+    );
+  }
+
+  BoxDecoration _panelDecoration() {
+    return BoxDecoration(
+      borderRadius: BorderRadius.circular(22),
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          AppColors.cardBackgroundStrong.withValues(alpha: 0.74),
+          AppColors.cardBase.withValues(alpha: 0.66),
+        ],
+      ),
+      border: Border.all(
+        color: AppColors.border.withValues(alpha: 0.30),
+        width: 0.5,
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: AppColors.glassShadow.withValues(alpha: 0.18),
+          blurRadius: 18,
+          offset: const Offset(0, 8),
+          spreadRadius: -14,
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionHeader({
+    required String title,
+    String? viewAll,
+    IconData? trailingIcon,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title.toUpperCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.overline.copyWith(
+              fontSize: 15,
+              letterSpacing: 1.9,
+              color: AppColors.secondaryLabel,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        if (viewAll != null)
+          Text(
+            '$viewAll →',
+            style: AppTypography.callout.copyWith(
+              fontSize: 15,
+              color: AppColors.secondaryLabel.withValues(alpha: 0.6),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        if (trailingIcon != null)
+          Icon(trailingIcon, size: 24, color: AppColors.tertiaryLabel),
+      ],
+    );
+  }
+
+  Widget _divider() =>
+      Container(height: 0.5, color: AppColors.border.withValues(alpha: 0.22));
+
+  // --- wake score ----------------------------------------------------------
+
+  Widget _wakeScoreCard(double confirmed) {
+    // Counts up on arrival, then moves again when yesterday is confirmed —
+    // that's the point of confirming.
+    final score =
+        (82 * Curves.easeOutCubic.transform(clock.at(0)) +
+                5 * Curves.easeOutCubic.transform(confirmed))
+            .round();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+      decoration: _panelDecoration(),
+      child: Column(
+        children: [
+          Text(
+            '$score',
+            style: AppTypography.heroNumber.copyWith(
+              fontSize: 64,
+              fontWeight: FontWeight.w700,
+              color: AppColors.label,
+              height: 1.0,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Wake Score',
+            style: AppTypography.title3.copyWith(
+              color: AppColors.secondaryLabel,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // --- yesterday validation ------------------------------------------------
+
+  Widget _yesterdayValidationCard(bool tickFirst, bool tickSecond) {
+    final ticked = [tickFirst, tickSecond];
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
+      decoration: _panelDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isFr ? 'HABITUDES D\'HIER' : 'HABITS FROM YESTERDAY',
+            style: AppTypography.overline.copyWith(
+              fontSize: 15,
+              letterSpacing: 1.8,
+              color: AppColors.secondaryLabel,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            isFr
+                ? 'Coche-les pour continuer'
+                : 'Complete validation to continue',
+            style: AppTypography.callout.copyWith(
+              fontSize: 14,
+              color: AppColors.secondaryLabel,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 22),
+          for (var i = 0; i < _yesterdayHabits.length; i++) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        ticked[i]
+                            ? CupertinoIcons.check_mark_circled_solid
+                            : CupertinoIcons.circle,
+                        size: 24,
+                        color: ticked[i]
+                            ? const Color(0xFF3B82F6)
+                            : AppColors.tertiaryLabel,
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Text(
+                          _yesterdayHabits[i],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.headline.copyWith(
+                            fontSize: 17,
+                            color: AppColors.label,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  DemoPointer(
+                    progress: i == 0
+                        ? clock.slice(2, 0.22, 0.34)
+                        : clock.slice(2, 0.42, 0.54),
+                    size: 72,
+                  ),
+                  Positioned.fill(
+                    child: DemoSpotlight(
+                      // Circled a beat ahead of its own tick, released once
+                      // ticked — so the eye is already on the row when the
+                      // check lands.
+                      strength: i == 0
+                          ? (clock.slice(2, 0.06, 0.16) -
+                                    clock.slice(2, 0.34, 0.44))
+                                .clamp(0.0, 1.0)
+                          : (clock.slice(2, 0.30, 0.40) -
+                                    clock.slice(2, 0.54, 0.64))
+                                .clamp(0.0, 1.0),
+                      radius: 12,
+                      inflate: const EdgeInsets.all(4),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (i < _yesterdayHabits.length - 1) _divider(),
+          ],
+          const SizedBox(height: 14),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              DemoSpotlight(
+                strength:
+                    (clock.slice(2, 0.50, 0.60) - clock.slice(2, 0.78, 0.90))
+                        .clamp(0.0, 1.0),
+                radius: 16,
+                inflate: const EdgeInsets.all(4),
+                child: LiquidButton(
+                  label: isFr ? 'Confirmer' : 'Confirm',
+                  fullWidth: true,
+                  icon: CupertinoIcons.check_mark,
+                  gradient: const [Color(0xFF3C82FF), Color(0xFF3262E3)],
+                  onPressed: () {},
+                ),
+              ),
+              DemoPointer(progress: clock.slice(2, 0.62, 0.76), size: 90),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // --- priorities ----------------------------------------------------------
+
+  /// Shown, not demonstrated: the priorities are part of the dashboard, but the
+  /// To-Do demo already taught what a tap on a row does. Narrating it twice is
+  /// what made this walkthrough drag.
+  Widget _prioritiesCard() {
+    final remaining = _tasks;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
+      decoration: _panelDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _sectionHeader(
+            title: isFr ? 'Tes priorités' : 'Your Priorities',
+            viewAll: isFr ? 'Tout voir' : 'View all',
+          ),
+          const SizedBox(height: 16),
+          for (var i = 0; i < remaining.length; i++) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: _priorityRow(remaining[i], i + 1),
+            ),
+            if (i < remaining.length - 1) _divider(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _priorityRow(_Task task, int rank) {
+    final levelColor = TaskImportanceTheme.badge(task.importance).text;
+    return Row(
+      children: [
+        Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: AppColors.surfaceMuted.withValues(alpha: 0.7),
+            border: Border.all(
+              color: AppColors.white.withValues(alpha: 0.06),
+              width: 0.8,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            '$rank',
+            style: AppTypography.mono.copyWith(
+              fontSize: 16,
+              color: AppColors.secondaryLabel,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(width: 18),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                task.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTypography.title3.copyWith(
+                  fontSize: 19,
+                  color: AppColors.label,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      color: levelColor.withValues(alpha: 0.16),
+                      border: Border.all(
+                        color: levelColor.withValues(alpha: 0.65),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: Text(
+                      TaskImportanceTheme.detailLabel(
+                        task.importance,
+                        isFr: isFr,
+                      ).toUpperCase(),
+                      style: AppTypography.caption1.copyWith(
+                        fontSize: 11,
+                        color: levelColor,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Text(
+                      task.duration,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.subhead.copyWith(
+                        fontSize: 14,
+                        color: AppColors.tertiaryLabel,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ],
     );
   }
-}
 
-class _ScoreRing extends StatelessWidget {
-  final int score;
+  // --- habits --------------------------------------------------------------
 
-  const _ScoreRing({required this.score});
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 112,
-      height: 112,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          CustomPaint(
-            size: const Size(112, 112),
-            painter: _RingPainter(progress: score / 100),
-          ),
-          Text(
-            '$score',
-            style: AppTypography.largeTitle.copyWith(
-              fontSize: 37,
-              fontWeight: FontWeight.w800,
-              color: AppColors.label,
-              height: 1,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _RingPainter extends CustomPainter {
-  final double progress;
-
-  _RingPainter({required this.progress});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const stroke = 5.0;
-    final rect = Rect.fromCircle(
-      center: size.center(Offset.zero),
-      radius: size.shortestSide / 2 - stroke,
-    );
-    final base = Paint()
-      ..color = AppColors.border.withValues(alpha: 0.30)
-      ..strokeWidth = stroke
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    final fill = Paint()
-      ..color = AppColors.label.withValues(alpha: 0.92)
-      ..strokeWidth = stroke
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    canvas.drawArc(rect, 0, 6.2831853, false, base);
-    canvas.drawArc(rect, -1.5708, 6.2831853 * progress, false, fill);
-  }
-
-  @override
-  bool shouldRepaint(covariant _RingPainter old) => old.progress != progress;
-}
-
-class _HabitsTodayCard extends StatelessWidget {
-  const _HabitsTodayCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final habits = const [
-      ('Sport', '🏃', true),
-      ('Méditer', '🧘', true),
-      ('Lire', '📚', false),
-      ('Journaliser', '✍️', false),
-    ];
-    final done = habits.where((h) => h.$3).length;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: AppColors.cardBackgroundStrong.withValues(alpha: 0.42),
-        border: Border.all(
-          color: AppColors.border.withValues(alpha: 0.30),
-          width: 0.5,
-        ),
+  Widget _todayHabitsCard(bool marked) {
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
+      borderRadius: 24,
+      showEdgeGlow: false,
+      border: Border.all(
+        color: AppColors.border.withValues(alpha: 0.30),
+        width: 0.5,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                CupertinoIcons.flame_fill,
-                size: 16,
-                color: AppColors.label,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Habits du jour',
-                  style: AppTypography.callout.copyWith(
-                    fontSize: 15,
-                    color: AppColors.label,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              Text(
-                '$done/${habits.length}',
-                style: AppTypography.callout.copyWith(
-                  fontSize: 13,
-                  color: AppColors.tertiaryLabel,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+          _sectionHeader(
+            title: isFr ? 'Habitudes du jour' : 'Habits for today',
+            trailingIcon: CupertinoIcons.add,
           ),
-          const SizedBox(height: 10),
-          Container(
-            height: 4,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(2),
-              color: AppColors.border.withValues(alpha: 0.30),
-            ),
-            child: FractionallySizedBox(
-              alignment: Alignment.centerLeft,
-              widthFactor: done / habits.length,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(2),
-                  color: AppColors.success,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (final h in habits)
+          const SizedBox(height: 18),
+          for (var i = 0; i < _todayHabits.length; i++) ...[
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Stack(
+                alignment: Alignment.center,
                 children: [
-                  Container(
-                    width: 18,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(4),
-                      color: h.$3
-                          ? AppColors.success
-                          : AppColors.background.withValues(alpha: 0.30),
-                      border: Border.all(
-                        color: h.$3
-                            ? AppColors.success
-                            : AppColors.border.withValues(alpha: 0.40),
-                        width: 0.5,
+                  _habitRow(_todayHabits[i], i + 1, i == 0 && marked),
+                  if (i == 0) ...[
+                    // Phase 2 — the one whose line is "today's get ticked
+                    // here". Both of these used to be written against a phase
+                    // 5 this four-phase walkthrough never reaches, so they
+                    // never drew: the checkbox flipped on its own, with
+                    // nothing pointing at it and no finger to explain it.
+                    Positioned.fill(
+                      child: DemoSpotlight(
+                        strength: clock.hold(2, 0.30, 2, 0.62),
+                        radius: 12,
+                        inflate: const EdgeInsets.all(4),
+                        child: const SizedBox.expand(),
                       ),
                     ),
-                    child: h.$3
-                        ? Icon(
-                            CupertinoIcons.checkmark_alt,
-                            size: 12,
-                            color: AppColors.white,
-                          )
-                        : null,
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    '${h.$1} ${h.$2}',
-                    style: AppTypography.body.copyWith(
-                      fontSize: 14,
-                      color: AppColors.label,
-                      fontWeight: FontWeight.w600,
-                      decoration:
-                          h.$3 ? TextDecoration.lineThrough : null,
-                      decorationColor: AppColors.tertiaryLabel,
-                    ),
-                  ),
+                    DemoPointer(progress: clock.slice(2, 0.38, 0.56)),
+                  ],
                 ],
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TasksCard extends StatelessWidget {
-  const _TasksCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final tasks = const [
-      ('Préparer présentation', _Priority.critical),
-      ('Répondre aux emails', _Priority.high),
-      ('Sprint review', _Priority.medium),
-    ];
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: AppColors.cardBackgroundStrong.withValues(alpha: 0.42),
-        border: Border.all(
-          color: AppColors.border.withValues(alpha: 0.30),
-          width: 0.5,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (int i = 0; i < tasks.length; i++) ...[
-            if (i > 0)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Container(
-                  height: 0.5,
-                  color: AppColors.border.withValues(alpha: 0.22),
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  _RankBubble(rank: i + 1),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          tasks[i].$1,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.body.copyWith(
-                            fontSize: 14,
-                            color: AppColors.label,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            _PriorityBadge(priority: tasks[i].$2),
-                            const SizedBox(width: 8),
-                            Text(
-                              '1 hour',
-                              style: AppTypography.caption1.copyWith(
-                                fontSize: 11,
-                                color: AppColors.tertiaryLabel,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            if (i < _todayHabits.length - 1) _divider(),
           ],
         ],
       ),
     );
   }
-}
 
-enum _Priority { critical, high, medium }
-
-class _PriorityBadge extends StatelessWidget {
-  final _Priority priority;
-  const _PriorityBadge({required this.priority});
-
-  @override
-  Widget build(BuildContext context) {
-    final (label, base) = switch (priority) {
-      _Priority.critical => ('CRITICAL', const Color(0xFFEF4444)),
-      _Priority.high => ('HIGH', const Color(0xFFF59E0B)),
-      _Priority.medium => ('MEDIUM', const Color(0xFFFCD34D)),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        color: base.withValues(alpha: 0.16),
-        border: Border.all(
-          color: base.withValues(alpha: 0.40),
-          width: 0.5,
+  Widget _habitRow(String title, int index, bool done) {
+    final tone = done ? AppColors.tertiaryLabel : AppColors.label;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.headline.copyWith(
+              fontSize: 17,
+              color: tone,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ),
-      ),
-      child: Text(
-        label,
-        style: AppTypography.overline.copyWith(
-          fontSize: 9,
-          color: base,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.8,
+        Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: AppColors.surfaceMuted.withValues(alpha: 0.7),
+            border: Border.all(
+              color: AppColors.white.withValues(alpha: 0.06),
+              width: 0.8,
+            ),
+          ),
+          child: Center(
+            child: Text(
+              '$index',
+              style: AppTypography.footnote.copyWith(
+                fontSize: 15,
+                color: done
+                    ? AppColors.tertiaryLabel
+                    : AppColors.secondaryLabel,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
         ),
-      ),
+      ],
     );
   }
-}
 
-class _RankBubble extends StatelessWidget {
-  final int rank;
-  const _RankBubble({required this.rank});
+  // --- schedule ------------------------------------------------------------
 
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 26,
-      height: 26,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: AppColors.background.withValues(alpha: 0.40),
-        border: Border.all(
-          color: AppColors.border.withValues(alpha: 0.35),
-          width: 0.5,
-        ),
-      ),
-      child: Text(
-        '$rank',
-        style: AppTypography.caption1.copyWith(
-          fontSize: 12,
-          color: AppColors.label,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-    );
-  }
-}
-
-class _ScheduleCard extends StatelessWidget {
-  const _ScheduleCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final events = const [
-      ('Sprint planning', '09:00', Color(0xFF60A5FA)),
-      ('Lunch · Sarah', '12:30', Color(0xFF34D399)),
-    ];
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: AppColors.cardBackgroundStrong.withValues(alpha: 0.42),
-        border: Border.all(
-          color: AppColors.border.withValues(alpha: 0.30),
-          width: 0.5,
-        ),
+  Widget _todayScheduleCard() {
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
+      borderRadius: 24,
+      showEdgeGlow: false,
+      border: Border.all(
+        color: AppColors.border.withValues(alpha: 0.30),
+        width: 0.5,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                CupertinoIcons.calendar,
-                size: 16,
-                color: AppColors.label,
+          _sectionHeader(
+            title: isFr ? 'Planning' : 'Schedule',
+            viewAll: isFr ? 'Tout voir' : 'View all',
+          ),
+          const SizedBox(height: 18),
+          _eventRow('09:00', isFr ? 'Point équipe' : 'Team sync'),
+        ],
+      ),
+    );
+  }
+
+  Widget _eventRow(String time, String title) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF1A1A1A), Color(0xFF111111)],
+          ),
+          border: Border.all(
+            color: AppColors.white.withValues(alpha: 0.06),
+            width: 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.black.withValues(alpha: 0.32),
+              blurRadius: 16,
+              offset: const Offset(0, 8),
+              spreadRadius: -12,
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                color: AppColors.background.withValues(alpha: 0.56),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Schedule',
-                  style: AppTypography.callout.copyWith(
-                    fontSize: 15,
-                    color: AppColors.label,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              Text(
-                '2 events',
-                style: AppTypography.caption1.copyWith(
-                  fontSize: 11,
-                  color: AppColors.tertiaryLabel,
+              child: Text(
+                time,
+                style: AppTypography.callout.copyWith(
+                  fontSize: 14,
+                  color: AppColors.secondaryLabel,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          for (int i = 0; i < events.length; i++) ...[
-            if (i > 0) const SizedBox(height: 8),
-            Row(
-              children: [
-                Container(
-                  width: 4,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(2),
-                    color: events[i].$3,
-                  ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTypography.headline.copyWith(
+                  fontSize: 16,
+                  color: AppColors.label,
+                  fontWeight: FontWeight.w600,
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    events[i].$1,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.body.copyWith(
-                      fontSize: 14,
-                      color: AppColors.label,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  events[i].$2,
-                  style: AppTypography.callout.copyWith(
-                    fontSize: 13,
-                    color: AppColors.secondaryLabel,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
+              ),
             ),
           ],
-        ],
+        ),
       ),
     );
   }
+}
+
+class _Task {
+  final String title;
+  final String importance;
+  final String duration;
+
+  const _Task(this.title, this.importance, this.duration);
 }

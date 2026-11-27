@@ -2,7 +2,12 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/providers/language_provider.dart';
+
 import '../../components/components.dart';
+import '../../core/access/paid_feature.dart';
+import '../../core/access/paywall_launcher.dart';
+import '../../core/access/plan_limit.dart';
 import '../../core/providers/task_provider.dart';
 import '../../core/providers/theme_provider.dart';
 import '../../core/theme/app_colors.dart';
@@ -31,17 +36,17 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
   ];
 
   static const Map<String, String> _importanceLabels = {
-    'crucial': 'Crucial',
-    'essential': 'Essential',
-    'average': 'Average',
-    'optional': 'Optional',
+    'crucial': 'l16_importance_crucial',
+    'essential': 'l16_importance_essential',
+    'average': 'l16_importance_average',
+    'optional': 'l16_importance_optional',
   };
 
   static const Map<String, String> _durationLabels = {
-    'less_than_30min': 'Under 30 min',
-    '1_hour': '1 hour',
-    '2_hours': '2 hours',
-    'half_day': 'Half day',
+    'less_than_30min': 'l16_duration_under_30',
+    '1_hour': 'l16_duration_one_hour',
+    '2_hours': 'l16_duration_two_hours',
+    'half_day': 'l16_duration_half_day',
   };
 
   Color _importanceColor(String value) {
@@ -68,7 +73,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
   Future<void> _addTask() async {
     if (_titleCtrl.text.trim().isEmpty) return;
 
-    await context.read<TaskProvider>().addTask(
+    final result = await context.read<TaskProvider>().addTask(
       _titleCtrl.text.trim(),
       importance: _importance,
       duration: _duration,
@@ -76,6 +81,10 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
       syncToCalendar: _deadline != null && _syncToCalendar,
     );
 
+    if (!mounted) return;
+    if (result == PlanWriteResult.refusedByPlan) {
+      await showPaywall(context, feature: PaidFeature.tasks);
+    }
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -99,7 +108,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                   CupertinoButton(
                     padding: EdgeInsets.zero,
                     child: Text(
-                      'Clear',
+                      _t('l16_clear'),
                       style: AppTypography.callout.copyWith(
                         fontSize: 15,
                         color: AppColors.error,
@@ -113,7 +122,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                   CupertinoButton(
                     padding: EdgeInsets.zero,
                     child: Text(
-                      'Done',
+                      _t('done'),
                       style: AppTypography.callout.copyWith(
                         fontSize: 15,
                         color: AppColors.primaryOrange,
@@ -139,22 +148,24 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
     );
   }
 
+  String _t(String key) => context.read<LanguageProvider>().t(key);
+
   String _formatDeadline(DateTime d) {
     const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
+      'l16_month_jan',
+      'l16_month_feb',
+      'l16_month_mar',
+      'l16_month_apr',
+      'l16_month_may',
+      'l16_month_jun',
+      'l16_month_jul',
+      'l16_month_aug',
+      'l16_month_sep',
+      'l16_month_oct',
+      'l16_month_nov',
+      'l16_month_dec',
     ];
-    return '${months[d.month - 1]} ${d.day}, ${d.year}';
+    return '${_t(months[d.month - 1])} ${d.day}, ${d.year}';
   }
 
   BoxDecoration _fieldDecoration({bool primary = false}) => BoxDecoration(
@@ -172,7 +183,8 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
   Widget build(BuildContext context) {
     context.watch<ThemeProvider>();
     context.watch<TaskProvider>();
-    const ctaLabel = 'Create task';
+    context.watch<LanguageProvider>();
+    final ctaLabel = _t('l16_create_task');
 
     return BackdropFilter(
       filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
@@ -210,7 +222,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                 ),
                 const SizedBox(height: 28),
                 Text(
-                  'New Task',
+                  _t('l16_new_task'),
                   style: AppTypography.largeTitle.copyWith(
                     fontSize: 38,
                     height: 1.1,
@@ -226,7 +238,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                   alignment: Alignment.center,
                   child: CupertinoTextField(
                     controller: _titleCtrl,
-                    placeholder: 'Task title',
+                    placeholder: _t('l16_task_title'),
                     autofocus: true,
                     style: AppTypography.callout.copyWith(
                       fontSize: 17,
@@ -265,7 +277,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                           child: Text(
                             _deadline != null
                                 ? _formatDeadline(_deadline!)
-                                : 'Set deadline',
+                                : _t('l16_set_deadline'),
                             style: AppTypography.callout.copyWith(
                               fontSize: 17,
                               fontWeight: FontWeight.w500,
@@ -297,7 +309,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                     children: [
                       Expanded(
                         child: Text(
-                          'Sync deadline to calendar',
+                          _t('l16_sync_deadline'),
                           style: AppTypography.callout.copyWith(
                             fontSize: 17,
                             color: AppColors.label,
@@ -327,10 +339,10 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                   children: [
                     Expanded(
                       child: _StackedSelectorCard(
-                        label: 'Priority',
+                        label: _t('l16_priority'),
                         items: _importances,
                         selected: _importance,
-                        labelFor: (v) => _importanceLabels[v] ?? v,
+                        labelFor: (v) => _importanceLabels[v] == null ? v : _t(_importanceLabels[v]!),
                         colorFor: _importanceColor,
                         onSelect: (v) => setState(() => _importance = v),
                       ),
@@ -338,10 +350,10 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                     const SizedBox(width: 14),
                     Expanded(
                       child: _StackedSelectorCard(
-                        label: 'Estimated duration',
+                        label: _t('l16_estimated_duration'),
                         items: _durations,
                         selected: _duration,
-                        labelFor: (v) => _durationLabels[v] ?? v,
+                        labelFor: (v) => _durationLabels[v] == null ? v : _t(_durationLabels[v]!),
                         colorFor: null,
                         onSelect: (v) => setState(() => _duration = v),
                       ),

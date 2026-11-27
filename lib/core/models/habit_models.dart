@@ -60,7 +60,11 @@ class Habit {
       specificDays: json['specific_days'] != null
           ? List<int>.from(json['specific_days'])
           : null,
-      createdAt: DateTime.parse(json['created_at']),
+      // Tolerant: a missing/bad created_at must never throw (it would wipe the
+      // whole cached list when one row fails to parse).
+      createdAt: json['created_at'] != null
+          ? (DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now())
+          : DateTime.now(),
     );
   }
 

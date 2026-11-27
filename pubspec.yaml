@@ -1,7 +1,7 @@
 name: ceo_os
 description: "CEO OS — AI Productivity Mentor"
 publish_to: 'none'
-version: 1.0.0+19
+version: 2.1.0+26
 
 environment:
   sdk: ^3.11.0
@@ -15,6 +15,8 @@ dependencies:
   provider: ^6.1.2
   google_fonts: ^6.2.1
   flutter_local_notifications: ^18.0.1
+  flutter_timezone: ^5.1.1
+  timezone: ^0.9.4
   live_activities: ^2.4.1
   home_widget: ^0.7.0
   image_picker: ^1.1.2
@@ -24,6 +26,7 @@ dependencies:
   intl: ^0.19.0
   fl_chart: ^0.70.2
   shared_preferences: ^2.3.4
+  in_app_review: ^2.0.10
   adaptive_platform_ui: ^0.1.101
   app_links: any
   supabase_flutter: ^2.12.0
@@ -64,6 +67,7 @@ dependency_overrides:
 flutter:
   uses-material-design: true
   assets:
+    - assets/brand/
     - assets/ranks/awakened/
     - assets/ranks/bronze/
     - assets/ranks/diamond/

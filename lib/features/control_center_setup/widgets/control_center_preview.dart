@@ -1,6 +1,8 @@
 import 'package:flutter/cupertino.dart';
+import 'package:provider/provider.dart';
 
 import '../../../components/glass_card.dart';
+import '../../../core/providers/language_provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../control_center_setup_models.dart';
@@ -16,6 +18,13 @@ class ControlCenterPreview extends StatelessWidget {
   final int? pulsingSlotIndex;
   final List<GlobalKey>? slotKeys;
 
+  /// See [ControlCenterSlotGrid.revealProgressively] — on during setup, off in
+  /// the final preview where the whole center is the point.
+  final bool revealSlotsProgressively;
+
+  /// See [ControlCenterSlotGrid.revealEnabled].
+  final bool revealSlot;
+
   const ControlCenterPreview({
     super.key,
     required this.state,
@@ -26,17 +35,20 @@ class ControlCenterPreview extends StatelessWidget {
     this.slotAppearProgress,
     this.pulsingSlotIndex,
     this.slotKeys,
+    this.revealSlotsProgressively = false,
+    this.revealSlot = true,
   });
 
   @override
   Widget build(BuildContext context) {
+    final language = context.watch<LanguageProvider>();
     final widgets = state.enabledDashboardWidgets;
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (!bare) ...[
           Text(
-            'Aperçu',
+            language.t('l16_preview'),
             style: AppTypography.overline.copyWith(
               fontSize: 11,
               letterSpacing: 2,
@@ -53,6 +65,8 @@ class ControlCenterPreview extends StatelessWidget {
           appearProgressByIndex: slotAppearProgress,
           pulsingIndex: pulsingSlotIndex,
           slotKeys: slotKeys,
+          revealProgressively: revealSlotsProgressively,
+          revealEnabled: revealSlot,
         ),
         if (showDashboard) ...[
           const SizedBox(height: 14),
@@ -83,25 +97,21 @@ class _DashboardPreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final language = context.watch<LanguageProvider>();
     final items = <_WidgetChipData>[
       _WidgetChipData(
-        widget: DashboardWidget.focus,
-        label: 'Focus',
-        icon: CupertinoIcons.bolt_fill,
-      ),
-      _WidgetChipData(
         widget: DashboardWidget.notes,
-        label: 'Notes',
+        label: language.t('paywall_god_inc_notes'),
         icon: CupertinoIcons.doc_text_fill,
       ),
       _WidgetChipData(
         widget: DashboardWidget.winStreak,
-        label: 'Win streak',
+        label: language.t('l16_win_streak'),
         icon: CupertinoIcons.flame_fill,
       ),
       _WidgetChipData(
         widget: DashboardWidget.rank,
-        label: 'Rank',
+        label: language.t('rank_title'),
         icon: CupertinoIcons.star_fill,
       ),
     ];
@@ -126,8 +136,7 @@ class _DashboardPreview extends StatelessWidget {
                   return FadeTransition(
                     opacity: curved,
                     child: ScaleTransition(
-                      scale:
-                          Tween<double>(begin: 0.98, end: 1).animate(curved),
+                      scale: Tween<double>(begin: 0.98, end: 1).animate(curved),
                       child: child,
                     ),
                   );
@@ -160,7 +169,11 @@ class _DashboardPreview extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(CupertinoIcons.moon_fill, color: AppColors.white, size: 18),
+                Icon(
+                  CupertinoIcons.moon_fill,
+                  color: AppColors.white,
+                  size: 18,
+                ),
                 const SizedBox(width: 10),
                 Text(
                   'Blackout',

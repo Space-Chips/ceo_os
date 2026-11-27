@@ -8,6 +8,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../components/components.dart';
+import '../../components/skeleton.dart';
+import '../../core/services/offline_cache.dart';
 import '../../core/models/habit_models.dart';
 import '../../core/models/task_models.dart';
 import '../../core/providers/habit_provider.dart';
@@ -26,8 +28,22 @@ import '../../components/ambient_backdrop.dart';
 import '../../components/glass_card.dart';
 import '../../components/liquid_button.dart';
 
+/// What the Control Center reads for the day. A null [wakeScore] could not be
+/// computed; the last one known stays on screen.
+typedef DashboardReads = ({
+  int? wakeScore,
+  List<ParetoTask> tasks,
+  List<CalendarEvent> events,
+  List<Habit> habits,
+  List<HabitCompletion> yesterdayCompletions,
+});
+
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  const DashboardScreen({super.key, this.read});
+
+  /// Reads the day's tasks, events and habits at `now`. The repositories
+  /// unless a test says otherwise.
+  final Future<DashboardReads> Function(DateTime now)? read;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -80,7 +96,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   TaskProvider? _taskProvider;
   Timer? _refreshDebounce;
 
-  bool _loading = true;
+  /// Whether the first read is done. Until then the page is its skeleton; a
+  /// later read keeps the last content on screen.
+  bool _hasLoaded = false;
   String? _error;
   int _wakeScore = 0;
 
@@ -93,12 +111,57 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   bool _isConfirmingYesterday = false;
 
+  /// Yesterday's completions have come from the server. Until then the list is
+  /// this device's copy, which may miss a habit done elsewhere: confirming it
+  /// could write "not done" over "done", so the button waits.
+  bool _yesterdayRead = false;
+
   String _t(String key) => context.read<LanguageProvider>().t(key);
 
   @override
   void initState() {
     super.initState();
+    // What the device holds is on screen from the first frame (L39); the read
+    // below only brings it up to date.
+    final held = _readDeviceCopy(DateTime.now());
+    if (held != null) {
+      _apply(
+        held,
+        DateTime.now(),
+        OfflineCache.peekRawList(
+              _todayMarksStorageKey(_dateOnly(DateTime.now())),
+            ) ??
+            const [],
+      );
+    }
     _load();
+  }
+
+  static const String _wakeScoreKey = 'dashboard_wake_score_v1';
+
+  /// The page as the device holds it, or null when it is missing any part.
+  DashboardReads? _readDeviceCopy(DateTime now) {
+    final yesterday = _dateOnly(now).subtract(const Duration(days: 1));
+    final tasks = _taskRepository.peekTasks();
+    final events = _taskRepository.peekEvents();
+    final habits = _habitRepository.peekHabits();
+    final yesterdayCompletions = _habitRepository.peekCompletionsForDate(
+      yesterday,
+    );
+    if (tasks == null ||
+        events == null ||
+        habits == null ||
+        yesterdayCompletions == null) {
+      return null;
+    }
+    return (
+      wakeScore: (OfflineCache.peekMap(_wakeScoreKey)?['score'] as num?)
+          ?.toInt(),
+      tasks: tasks,
+      events: events,
+      habits: habits,
+      yesterdayCompletions: yesterdayCompletions,
+    );
   }
 
   @override
@@ -201,7 +264,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _timeWeight(task.timeDuration);
 
   String _importanceLabel(String? raw) {
-    return TaskImportanceTheme.dashboardLabel(raw);
+    return TaskImportanceTheme.dashboardLabel(
+      raw,
+      isFr: context.read<LanguageProvider>().languageCode == 'fr',
+    );
   }
 
   Color _importanceColor(String? raw) {
@@ -284,111 +350,132 @@ class _DashboardScreenState extends State<DashboardScreen> {
     await _persistTodayMarks(today);
   }
 
-  Future<void> _load() async {
-    if (mounted) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
+  Future<DashboardReads> _readRepositories(DateTime now) async {
+    final owner = OfflineCache.owner;
+    final yesterday = _dateOnly(now).subtract(const Duration(days: 1));
 
+    int? wakeScore;
+    try {
+      final statsSnapshot = await _statsEngine.buildSnapshot(now: now);
+      final dashboardSnapshot = await _insightsRepository
+          .getDashboardSnapshot();
+      final bundle = PerformanceScoreService.build(
+        dashboard: dashboardSnapshot,
+        daily: statsSnapshot.daily,
+        weekly: statsSnapshot.weekly,
+        lifetime: statsSnapshot.lifetime,
+      );
+      wakeScore = bundle.wake.score;
+      await OfflineCache.writeMap(_wakeScoreKey, {
+        'score': wakeScore,
+      }, owner: owner);
+    } catch (_) {}
+
+    final results = await Future.wait([
+      _taskRepository.getTasks(includeCompleted: true),
+      _taskRepository.getAllEvents(),
+      _habitRepository.getHabits(),
+      _habitRepository.getCompletionsForDate(yesterday),
+    ]);
+
+    return (
+      wakeScore: wakeScore,
+      tasks: results[0] as List<ParetoTask>,
+      events: results[1] as List<CalendarEvent>,
+      habits: results[2] as List<Habit>,
+      yesterdayCompletions: results[3] as List<HabitCompletion>,
+    );
+  }
+
+  Future<void> _load() async {
     try {
       final now = DateTime.now();
-      final today = _dateOnly(now);
-      final yesterday = today.subtract(const Duration(days: 1));
-
-      int wakeScore = _wakeScore;
-      try {
-        final statsSnapshot = await _statsEngine.buildSnapshot(now: now);
-        final dashboardSnapshot = await _insightsRepository
-            .getDashboardSnapshot();
-        final bundle = PerformanceScoreService.build(
-          dashboard: dashboardSnapshot,
-          daily: statsSnapshot.daily,
-          weekly: statsSnapshot.weekly,
-          lifetime: statsSnapshot.lifetime,
-        );
-        wakeScore = bundle.wake.score;
-      } catch (_) {}
-
-      final results = await Future.wait([
-        _taskRepository.getTasks(includeCompleted: true),
-        _taskRepository.getAllEvents(),
-        _habitRepository.getHabits(),
-        _habitRepository.getCompletionsForDate(yesterday),
-      ]);
-
-      final allTasks = results[0] as List<ParetoTask>;
-      final allEvents = results[1] as List<CalendarEvent>;
-      final allHabits = results[2] as List<Habit>;
-      final yesterdayCompletions = results[3] as List<HabitCompletion>;
-
-      final openTasks = allTasks.where((t) => !t.completed).toList()
-        ..sort((a, b) => _taskScore(b).compareTo(_taskScore(a)));
-
-      final todayEvents =
-          allEvents.where((event) {
-            final eventDay = _parseEventDate(event.eventDate);
-            if (eventDay == null) return false;
-            return eventDay == today;
-          }).toList()..sort((a, b) {
-            final byTime = _eventTimeSortKey(
-              a.eventTime,
-            ).compareTo(_eventTimeSortKey(b.eventTime));
-            if (byTime != 0) return byTime;
-            return a.title.toLowerCase().compareTo(b.title.toLowerCase());
-          });
-
-      final yesterdayCompletionMap = {
-        for (final item in yesterdayCompletions) item.habitId: item,
-      };
-
-      final todayHabits = allHabits.where((habit) {
-        final created = _dateOnly(habit.createdAt);
-        if (created.isAfter(today)) return false;
-        return _isScheduled(habit, today);
-      }).toList();
-
-      final unresolvedYesterday = allHabits.where((habit) {
-        final created = _dateOnly(habit.createdAt);
-        if (created.isAfter(yesterday)) return false;
-        if (!_isScheduled(habit, yesterday)) return false;
-        return yesterdayCompletionMap[habit.id] == null;
-      }).toList();
-
+      final reads = await (widget.read ?? _readRepositories)(now);
+      _yesterdayRead = true;
       final prefs = await SharedPreferences.getInstance();
-      final stored = prefs.getStringList(_todayMarksStorageKey(today)) ?? [];
-      final restoredMarks = stored.toSet()
-        ..retainWhere((id) => todayHabits.any((habit) => habit.id == id));
-
+      final stored =
+          prefs.getStringList(_todayMarksStorageKey(_dateOnly(now))) ?? [];
       if (!mounted) return;
-      setState(() {
-        _topTasks = openTasks.take(3).toList();
-        _todayEvents = todayEvents;
-        _todayHabits = todayHabits;
-        _yesterdayHabits = unresolvedYesterday;
-        _yesterdayStates
-          ..clear()
-          ..addEntries(
-            unresolvedYesterday.map((habit) => MapEntry(habit.id, false)),
-          );
-        _todayHabitMarks
-          ..clear()
-          ..addAll(restoredMarks);
-        _wakeScore = wakeScore;
-        _loading = false;
-      });
+      setState(() => _apply(reads, now, stored));
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.toString();
-        _loading = false;
+        _hasLoaded = true;
       });
     }
   }
 
+  /// Puts [reads] on the page. [storedMarks] are the habits ticked here today.
+  void _apply(DashboardReads reads, DateTime now, List<String> storedMarks) {
+    final today = _dateOnly(now);
+    final yesterday = today.subtract(const Duration(days: 1));
+    final allTasks = reads.tasks;
+    final allEvents = reads.events;
+    final allHabits = reads.habits;
+    final yesterdayCompletions = reads.yesterdayCompletions;
+
+    final openTasks = allTasks.where((t) => !t.completed).toList()
+      ..sort((a, b) => _taskScore(b).compareTo(_taskScore(a)));
+
+    final todayEvents =
+        allEvents.where((event) {
+          final eventDay = _parseEventDate(event.eventDate);
+          if (eventDay == null) return false;
+          return eventDay == today;
+        }).toList()..sort((a, b) {
+          final byTime = _eventTimeSortKey(
+            a.eventTime,
+          ).compareTo(_eventTimeSortKey(b.eventTime));
+          if (byTime != 0) return byTime;
+          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        });
+
+    final yesterdayCompletionMap = {
+      for (final item in yesterdayCompletions) item.habitId: item,
+    };
+
+    final todayHabits = allHabits.where((habit) {
+      final created = _dateOnly(habit.createdAt);
+      if (created.isAfter(today)) return false;
+      return _isScheduled(habit, today);
+    }).toList();
+
+    final unresolvedYesterday = allHabits.where((habit) {
+      final created = _dateOnly(habit.createdAt);
+      if (created.isAfter(yesterday)) return false;
+      if (!_isScheduled(habit, yesterday)) return false;
+      return yesterdayCompletionMap[habit.id] == null;
+    }).toList();
+
+    final restoredMarks = storedMarks.toSet()
+      ..retainWhere((id) => todayHabits.any((habit) => habit.id == id));
+
+    _topTasks = openTasks.take(3).toList();
+    _todayEvents = todayEvents;
+    _todayHabits = todayHabits;
+    _yesterdayHabits = unresolvedYesterday;
+    // A habit the user has already ticked keeps its tick through a refresh.
+    final ticked = Map<String, bool>.of(_yesterdayStates);
+    _yesterdayStates
+      ..clear()
+      ..addEntries(
+        unresolvedYesterday.map(
+          (habit) => MapEntry(habit.id, ticked[habit.id] ?? false),
+        ),
+      );
+    _todayHabitMarks
+      ..clear()
+      ..addAll(restoredMarks);
+    _wakeScore = reads.wakeScore ?? _wakeScore;
+    _error = null;
+    _hasLoaded = true;
+  }
+
   Future<void> _confirmYesterday() async {
-    if (_isConfirmingYesterday || _yesterdayHabits.isEmpty) return;
+    if (_isConfirmingYesterday || !_yesterdayRead || _yesterdayHabits.isEmpty) {
+      return;
+    }
     final provider = context.read<HabitProvider>();
     final yesterday = _dateOnly(
       DateTime.now().subtract(const Duration(days: 1)),
@@ -473,74 +560,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildBody() {
-    if (_loading) {
-      return Center(
-        child: CupertinoActivityIndicator(color: AppColors.primaryOrange),
-      );
-    }
-
-    if (_error != null &&
-        _topTasks.isEmpty &&
-        _todayHabits.isEmpty &&
-        _todayEvents.isEmpty &&
-        _yesterdayHabits.isEmpty) {
-      return Center(
-        child: _PressScale(
-          child: Container(
-            padding: const EdgeInsets.all(18),
-            decoration: _panelDecoration(),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  _t('dashboard_unavailable'),
-                  style: AppTypography.headline.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.label,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  textAlign: TextAlign.center,
-                  style: AppTypography.caption1.copyWith(
-                    fontSize: 11,
-                    color: AppColors.tertiaryLabel,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                LiquidButton(
-                  label: _t('retry'),
-                  onPressed: _load,
-                  fullWidth: true,
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    final needsYesterdayValidation = _yesterdayHabits.isNotEmpty;
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 120),
-      children: [
-        if (needsYesterdayValidation) ...[
-          _wakeScoreCard(),
-          const SizedBox(height: 18),
-          _yesterdayValidationCard(),
-          const SizedBox(height: 18),
-        ],
-        _prioritiesCard(showHeader: needsYesterdayValidation),
-        const SizedBox(height: 18),
-        _todayHabitsCard(),
-        const SizedBox(height: 18),
-        _todayScheduleCard(),
-      ],
-    );
-  }
-
   Widget _topBar() {
     return Row(
       children: [
@@ -595,25 +614,41 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  /// The page under the top bar: its skeleton until the first read is done,
+  /// then the day's cards. The skeleton is the usual day: three priorities,
+  /// a few habits and a couple of events, with bones where their text goes.
   Widget _buildScrollableContent() {
-    final List<Widget> children = [
-      _titleText(),
-      const SizedBox(height: 28),
-    ];
+    return SkeletonSwap(
+      loading: !_hasLoaded,
+      skeleton: (_) => _page(
+        physics: const NeverScrollableScrollPhysics(),
+        children: [
+          _prioritiesCard(showHeader: false, tasks: const [null, null, null]),
+          const SizedBox(height: 18),
+          _todayHabitsCard(habits: const [null, null, null]),
+          const SizedBox(height: 18),
+          _todayScheduleCard(events: const [null, null]),
+        ],
+      ),
+      child: (_) => _page(children: _dayCards()),
+    );
+  }
 
-    if (_loading) {
-      children.add(const SizedBox(height: 120));
-      children.add(
-        Center(
-          child: CupertinoActivityIndicator(color: AppColors.primaryOrange),
-        ),
-      );
-    } else if (_error != null &&
+  Widget _page({required List<Widget> children, ScrollPhysics? physics}) {
+    return ListView(
+      physics: physics,
+      padding: const EdgeInsets.fromLTRB(0, 88, 0, 120),
+      children: [_titleText(), const SizedBox(height: 28), ...children],
+    );
+  }
+
+  List<Widget> _dayCards() {
+    if (_error != null &&
         _topTasks.isEmpty &&
         _todayHabits.isEmpty &&
         _todayEvents.isEmpty &&
         _yesterdayHabits.isEmpty) {
-      children.add(
+      return [
         Center(
           child: _PressScale(
             child: Container(
@@ -649,26 +684,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
         ),
-      );
-    } else {
-      final needsYesterdayValidation = _yesterdayHabits.isNotEmpty;
-      if (needsYesterdayValidation) {
-        children.add(_wakeScoreCard());
-        children.add(const SizedBox(height: 18));
-        children.add(_yesterdayValidationCard());
-        children.add(const SizedBox(height: 18));
-      }
-      children.add(_prioritiesCard(showHeader: needsYesterdayValidation));
-      children.add(const SizedBox(height: 18));
-      children.add(_todayHabitsCard());
-      children.add(const SizedBox(height: 18));
-      children.add(_todayScheduleCard());
+      ];
     }
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(0, 88, 0, 120),
-      children: children,
-    );
+    final needsYesterdayValidation = _yesterdayHabits.isNotEmpty;
+    return [
+      if (needsYesterdayValidation) ...[
+        _wakeScoreCard(),
+        const SizedBox(height: 18),
+        _yesterdayValidationCard(),
+        const SizedBox(height: 18),
+      ],
+      _prioritiesCard(showHeader: needsYesterdayValidation, tasks: _topTasks),
+      const SizedBox(height: 18),
+      _todayHabitsCard(habits: _todayHabits),
+      const SizedBox(height: 18),
+      _todayScheduleCard(events: _todayEvents),
+    ];
   }
 
   Widget _attentionScoreCard() {
@@ -738,7 +770,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ? null
                     : () => setState(() {
                         _yesterdayStates[_yesterdayHabits[i].id] =
-                            !(_yesterdayStates[_yesterdayHabits[i].id] ?? false);
+                            !(_yesterdayStates[_yesterdayHabits[i].id] ??
+                                false);
                       }),
                 child: Row(
                   children: [
@@ -781,14 +814,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
             isLoading: _isConfirmingYesterday,
             icon: CupertinoIcons.check_mark,
             gradient: const [Color(0xFF3C82FF), Color(0xFF3262E3)],
-            onPressed: _confirmYesterday,
+            onPressed: _yesterdayRead ? _confirmYesterday : null,
           ),
         ],
       ),
     );
   }
 
-  Widget _prioritiesCard({required bool showHeader}) {
+  /// The day's top tasks; a null task is a row whose text is not read yet.
+  Widget _prioritiesCard({
+    required bool showHeader,
+    required List<ParetoTask?> tasks,
+  }) {
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
       decoration: _panelDecoration(),
@@ -802,7 +839,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const SizedBox(height: 16),
           ],
-          if (_topTasks.isEmpty)
+          if (tasks.isEmpty)
             Text(
               _t('dashboard_no_priorities'),
               style: AppTypography.subhead.copyWith(
@@ -811,15 +848,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             )
           else
-            for (var i = 0; i < _topTasks.length; i++) ...[
+            for (var i = 0; i < tasks.length; i++) ...[
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 child: GestureDetector(
-                  onTap: () => _completeTask(_topTasks[i]),
-                  child: _priorityRow(task: _topTasks[i], rank: i + 1),
+                  onTap: switch (tasks[i]) {
+                    final task? => () => _completeTask(task),
+                    null => null,
+                  },
+                  child: _priorityRow(task: tasks[i], rank: i + 1),
                 ),
               ),
-              if (i < _topTasks.length - 1)
+              if (i < tasks.length - 1)
                 Container(
                   height: 0.5,
                   color: AppColors.border.withValues(alpha: 0.22),
@@ -830,8 +870,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _priorityRow({required ParetoTask task, required int rank}) {
-    final levelColor = _importanceColor(task.importanceLevel);
+  /// One priority. Its rank is drawn for real; without a [task] its title,
+  /// importance and duration are bones, of lengths that vary with the rank.
+  Widget _priorityRow({required ParetoTask? task, required int rank}) {
+    final titleStyle = AppTypography.title3.copyWith(
+      fontSize: 19,
+      color: AppColors.label,
+      fontWeight: FontWeight.w700,
+    );
+    final durationStyle = AppTypography.subhead.copyWith(
+      fontSize: 14,
+      color: AppColors.tertiaryLabel,
+      fontWeight: FontWeight.w600,
+    );
+    final bone = (rank - 1) % 3;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -861,53 +913,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                task.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.title3.copyWith(
-                  fontSize: 19,
-                  color: AppColors.label,
-                  fontWeight: FontWeight.w700,
+              if (task == null)
+                FractionallySizedBox(
+                  widthFactor: const [0.74, 0.52, 0.64][bone],
+                  child: Bone.text(titleStyle),
+                )
+              else
+                Text(
+                  task.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: titleStyle,
                 ),
-              ),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
+              if (task == null)
+                Row(
+                  children: [
+                    Bone(
+                      width: const [86.0, 72.0, 64.0][bone],
+                      height: _importanceBadgeHeight(),
+                      radius: _badgeRadius,
                     ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      color: levelColor.withValues(alpha: 0.16),
-                      border: Border.all(
-                        color: levelColor.withValues(alpha: 0.65),
-                        width: 0.8,
-                      ),
+                    const SizedBox(width: 12),
+                    Bone.text(
+                      durationStyle,
+                      width: const [44.0, 30.0, 52.0][bone],
                     ),
-                    child: Text(
-                      _importanceLabel(task.importanceLevel).toUpperCase(),
-                      style: AppTypography.caption1.copyWith(
-                        fontSize: 11,
-                        color: levelColor,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.8,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    _durationLabel(task.timeDuration),
-                    style: AppTypography.subhead.copyWith(
-                      fontSize: 14,
-                      color: AppColors.tertiaryLabel,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
+                  ],
+                )
+              else
+                _priorityTags(task, durationStyle),
             ],
           ),
         ),
@@ -915,7 +950,60 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _todayHabitsCard() {
+  static const _badgePadding = EdgeInsets.symmetric(
+    horizontal: 10,
+    vertical: 4,
+  );
+  static const _badgeBorderWidth = 0.8;
+  static const _badgeRadius = 10.0;
+
+  TextStyle get _badgeLabelStyle => AppTypography.caption1.copyWith(
+    fontSize: 11,
+    fontWeight: FontWeight.w800,
+    letterSpacing: 0.8,
+  );
+
+  /// Height of the importance badge: one line of its label, laid out as the
+  /// label's [Text] is (same style, same text scale), inside its padding and
+  /// border. Its bone takes this height so the card keeps its size on load.
+  double _importanceBadgeHeight() {
+    final label = TextPainter(
+      text: TextSpan(text: ' ', style: _badgeLabelStyle),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final lineHeight = label.height;
+    label.dispose();
+    return lineHeight + _badgePadding.vertical + 2 * _badgeBorderWidth;
+  }
+
+  Widget _priorityTags(ParetoTask task, TextStyle durationStyle) {
+    final levelColor = _importanceColor(task.importanceLevel);
+    return Row(
+      children: [
+        Container(
+          padding: _badgePadding,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(_badgeRadius),
+            color: levelColor.withValues(alpha: 0.16),
+            border: Border.all(
+              color: levelColor.withValues(alpha: 0.65),
+              width: _badgeBorderWidth,
+            ),
+          ),
+          child: Text(
+            _importanceLabel(task.importanceLevel).toUpperCase(),
+            style: _badgeLabelStyle.copyWith(color: levelColor),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(_durationLabel(task.timeDuration), style: durationStyle),
+      ],
+    );
+  }
+
+  /// Today's habits; a null habit is a row whose title is not read yet.
+  Widget _todayHabitsCard({required List<Habit?> habits}) {
     return GlassCard(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
       borderRadius: 24,
@@ -934,7 +1022,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             onTrailingTap: () => context.push('/habits'),
           ),
           const SizedBox(height: 18),
-          if (_todayHabits.isEmpty)
+          if (habits.isEmpty)
             Text(
               _t('dashboard_no_habits_today'),
               style: AppTypography.subhead.copyWith(
@@ -943,56 +1031,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             )
           else
-            for (var i = 0; i < _todayHabits.length; i++) ...[
+            for (var i = 0; i < habits.length; i++) ...[
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 child: GestureDetector(
-                  onTap: () => _toggleTodayHabitMark(_todayHabits[i].id),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _todayHabits[i].title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.headline.copyWith(
-                            fontSize: 17,
-                            color: _todayHabitMarks.contains(_todayHabits[i].id)
-                                ? AppColors.tertiaryLabel
-                                : AppColors.label,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: AppColors.surfaceMuted.withValues(alpha: 0.7),
-                          border: Border.all(
-                            color: AppColors.white.withValues(alpha: 0.06),
-                            width: 0.8,
-                          ),
-                        ),
-                        child: Center(
-                          child: Text(
-                            '${i + 1}',
-                            style: AppTypography.footnote.copyWith(
-                              fontSize: 15,
-                              color: _todayHabitMarks.contains(_todayHabits[i].id)
-                                  ? AppColors.tertiaryLabel
-                                  : AppColors.secondaryLabel,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                  onTap: switch (habits[i]) {
+                    final habit? => () => _toggleTodayHabitMark(habit.id),
+                    null => null,
+                  },
+                  child: _todayHabitRow(habits[i], i),
                 ),
               ),
-              if (i < _todayHabits.length - 1)
+              if (i < habits.length - 1)
                 Container(
                   height: 0.5,
                   color: AppColors.border.withValues(alpha: 0.22),
@@ -1003,7 +1053,64 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _todayScheduleCard() {
+  /// One habit of the day and its number. Without a [habit] the number is
+  /// there and the title is a bone.
+  Widget _todayHabitRow(Habit? habit, int index) {
+    final marked = habit != null && _todayHabitMarks.contains(habit.id);
+    final titleStyle = AppTypography.headline.copyWith(
+      fontSize: 17,
+      color: marked ? AppColors.tertiaryLabel : AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
+    return Row(
+      children: [
+        Expanded(
+          child: habit == null
+              ? Align(
+                  alignment: Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: const [0.58, 0.76, 0.46][index % 3],
+                    child: Bone.text(titleStyle),
+                  ),
+                )
+              : Text(
+                  habit.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: titleStyle,
+                ),
+        ),
+        Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: AppColors.surfaceMuted.withValues(alpha: 0.7),
+            border: Border.all(
+              color: AppColors.white.withValues(alpha: 0.06),
+              width: 0.8,
+            ),
+          ),
+          child: Center(
+            child: Text(
+              '${index + 1}',
+              style: AppTypography.footnote.copyWith(
+                fontSize: 15,
+                color: marked
+                    ? AppColors.tertiaryLabel
+                    : AppColors.secondaryLabel,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Today's events; a null event is a tile whose time and title are not
+  /// read yet.
+  Widget _todayScheduleCard({required List<CalendarEvent?> events}) {
     return GlassCard(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
       borderRadius: 24,
@@ -1021,7 +1128,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             onViewAll: () => context.push('/calendar'),
           ),
           const SizedBox(height: 18),
-          if (_todayEvents.isEmpty)
+          if (events.isEmpty)
             Text(
               _t('dashboard_no_events_today'),
               style: AppTypography.subhead.copyWith(
@@ -1030,72 +1137,88 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             )
           else
-            ..._todayEvents.map(
-              (event) => Padding(
+            for (var i = 0; i < events.length; i++)
+              Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 12,
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: const [Color(0xFF1A1A1A), Color(0xFF111111)],
-                    ),
-                    border: Border.all(
-                      color: AppColors.white.withValues(alpha: 0.06),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: AppColors.black.withValues(alpha: 0.32),
-                        blurRadius: 16,
-                        offset: const Offset(0, 8),
-                        spreadRadius: -12,
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(10),
-                          color: AppColors.background.withValues(alpha: 0.56),
-                        ),
-                        child: Text(
-                          _eventTimeLabel(event.eventTime),
-                          style: AppTypography.callout.copyWith(
-                            fontSize: 14,
-                            color: AppColors.secondaryLabel,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          event.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.headline.copyWith(
-                            fontSize: 16,
-                            color: AppColors.label,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                child: _eventTile(events[i], i),
               ),
+        ],
+      ),
+    );
+  }
+
+  /// One event of the day. Without an [event] the tile and its time chip are
+  /// drawn, the time and the title are bones.
+  Widget _eventTile(CalendarEvent? event, int index) {
+    final timeStyle = AppTypography.callout.copyWith(
+      fontSize: 14,
+      // On the light themes' inked chip the grey falls under 4.5:1; the ink
+      // at three quarters keeps it readable and still below the title.
+      color: AppColors.isDark
+          ? AppColors.secondaryLabel
+          : AppColors.label.withValues(alpha: 0.75),
+      fontWeight: FontWeight.w600,
+    );
+    final titleStyle = AppTypography.headline.copyWith(
+      fontSize: 16,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        // From the theme: deep in the dark ones, a soft inset grey in the
+        // light ones.
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [AppColors.cardRaised, AppColors.sectionBackground],
+        ),
+        border: Border.all(color: AppColors.border, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.black.withValues(alpha: 0.32),
+            blurRadius: 16,
+            offset: const Offset(0, 8),
+            spreadRadius: -12,
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              // Set into the tile: the page colour in the dark themes, where it
+              // is darker than the tile; a touch of ink in the light ones,
+              // where it would match the tile.
+              color: AppColors.isDark
+                  ? AppColors.background.withValues(alpha: 0.56)
+                  : AppColors.label.withValues(alpha: 0.06),
             ),
+            child: event == null
+                ? Bone.text(timeStyle, width: 40)
+                : Text(_eventTimeLabel(event.eventTime), style: timeStyle),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: event == null
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: FractionallySizedBox(
+                      widthFactor: const [0.62, 0.8][index % 2],
+                      child: Bone.text(titleStyle),
+                    ),
+                  )
+                : Text(
+                    event.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: titleStyle,
+                  ),
+          ),
         ],
       ),
     );

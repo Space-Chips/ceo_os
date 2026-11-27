@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 
 import '../core/providers/connectivity_provider.dart';
+import '../core/providers/language_provider.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 
@@ -17,6 +18,7 @@ class OfflineBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final conn = context.watch<ConnectivityProvider>();
+    final language = context.watch<LanguageProvider>();
     if (conn.isOnline || !conn.initialized) {
       return const SizedBox.shrink();
     }
@@ -43,7 +45,7 @@ class OfflineBanner extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               Text(
-                'Hors-ligne',
+                language.t('l13_offline'),
                 style: AppTypography.overline.copyWith(
                   fontSize: 10,
                   letterSpacing: 1.0,

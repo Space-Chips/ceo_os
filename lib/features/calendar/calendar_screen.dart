@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
+import '../first_run/first_run_models.dart';
+import '../first_run/widgets/first_run_beacon.dart';
 import 'package:flutter/material.dart'
     show Colors, FontWeight, IconData, TimeOfDay;
 import 'package:go_router/go_router.dart';
@@ -6,6 +10,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../components/components.dart';
+import '../../core/notifications/notification_center.dart';
 import '../../core/models/habit_models.dart';
 import '../../core/models/task_models.dart';
 import '../../core/providers/language_provider.dart';
@@ -19,6 +24,7 @@ import '../../core/theme/app_typography.dart';
 import 'add_event_sheet.dart';
 import '../../components/ambient_backdrop.dart';
 import '../../components/glass_card.dart';
+import '../../components/skeleton.dart';
 
 enum _CalendarPanel { calendar, stats }
 
@@ -108,7 +114,22 @@ class _CalendarScreenState extends State<CalendarScreen> {
   @override
   void initState() {
     super.initState();
+    // The habits and event types the device holds are on screen from the first
+    // frame (L39); the reads below only bring them up to date.
+    final habits = _habitRepository.peekHabits();
+    if (habits != null) {
+      _habits = habits;
+      _loadingHabits = false;
+    }
+    final types = _featureRepository.peekEventTypes();
+    if (types != null) {
+      _eventTypes = types;
+      _loadingEventTypes = false;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
+    // One of several moments of value that may ask; the call is gated so
+    // reopening the calendar never re-prompts.
+    unawaited(NotificationCenter.instance.requestPermissionsOnce());
   }
 
   @override
@@ -129,7 +150,6 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }
 
   Future<void> _loadHabits() async {
-    setState(() => _loadingHabits = true);
     try {
       final habits = await _habitRepository.getHabits();
       if (!mounted) return;
@@ -146,8 +166,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
     }
   }
 
+  // `_loadingEventTypes` is true only until the first read: a reload (back
+  // from the event types page) keeps the colours on screen.
   Future<void> _loadEventTypes() async {
-    setState(() => _loadingEventTypes = true);
     try {
       final types = await _featureRepository.getEventTypes();
       if (!mounted) return;
@@ -665,49 +686,65 @@ class _CalendarScreenState extends State<CalendarScreen> {
               );
               final weekAnalysis = _analyzeWeek(allEvents, _currentDate);
 
+              // The page is known before its data: headers, months, days and
+              // card labels are real. What the events fill (counts, bars,
+              // figures) is a bone until their first read; the bars' colours
+              // also wait for the event types. One light crosses the page
+              // while anything is pending.
+              final eventsPending = !provider.hasLoadedEvents;
+              final colorsPending = eventsPending || _loadingEventTypes;
+
               // PageView mirrors the Habits screen scroll grammar: the two
               // panels are finger-linked and travel together with the drag,
               // instead of fading in on drag-end.
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-                child: Column(
-                  children: [
-                    _buildTopHeader(),
-                    const SizedBox(height: AppSpacing.md),
-                    _buildControlsRow(),
-                    const SizedBox(height: AppSpacing.md),
-                    Expanded(
-                      child: PageView(
-                        controller: _pageController,
-                        physics: const BouncingScrollPhysics(),
-                        onPageChanged: (index) {
-                          final panels = _CalendarPanel.values;
-                          if (index < 0 || index >= panels.length) return;
-                          setState(() => _activePanel = panels[index]);
-                        },
-                        children: [
-                          _buildCalendarPanel(allEvents),
-                          _buildStatsPanel(
-                            overloadInfo: overloadInfo,
-                            focusSuggestion: focusSuggestion,
-                            freeTime: freeTime,
-                            habitConflict: habitConflict,
-                            weekAnalysis: weekAnalysis,
-                          ),
-                        ],
+              return Skeleton(
+                active: colorsPending,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+                  child: Column(
+                    children: [
+                      _buildTopHeader(),
+                      const SizedBox(height: AppSpacing.md),
+                      _buildControlsRow(),
+                      const SizedBox(height: AppSpacing.md),
+                      Expanded(
+                        child: PageView(
+                          controller: _pageController,
+                          physics: const BouncingScrollPhysics(),
+                          onPageChanged: (index) {
+                            final panels = _CalendarPanel.values;
+                            if (index < 0 || index >= panels.length) return;
+                            setState(() => _activePanel = panels[index]);
+                          },
+                          children: [
+                            _buildCalendarPanel(
+                              allEvents,
+                              eventsPending: eventsPending,
+                              colorsPending: colorsPending,
+                            ),
+                            _buildStatsPanel(
+                              overloadInfo: overloadInfo,
+                              focusSuggestion: focusSuggestion,
+                              freeTime: freeTime,
+                              habitConflict: habitConflict,
+                              weekAnalysis: weekAnalysis,
+                              pending: eventsPending,
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _activePanel == _CalendarPanel.calendar
-                          ? _t('calendar_swipe_stats_hint')
-                          : _t('calendar_swipe_calendar_hint'),
-                      style: AppTypography.mono.copyWith(
-                        fontSize: 10,
-                        color: AppColors.tertiaryLabel,
+                      const SizedBox(height: 8),
+                      Text(
+                        _activePanel == _CalendarPanel.calendar
+                            ? _t('calendar_swipe_stats_hint')
+                            : _t('calendar_swipe_calendar_hint'),
+                        style: AppTypography.mono.copyWith(
+                          fontSize: 10,
+                          color: AppColors.tertiaryLabel,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               );
             },
@@ -781,8 +818,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   color: AppColors.backgroundLight.withValues(alpha: 0.72),
                   border: Border.all(color: AppColors.glassBorder, width: 0.8),
                 ),
+                // A fixed label: the button opens the types page whether or
+                // not they are read yet.
                 child: Text(
-                  _loadingEventTypes ? 'Types…' : 'Types',
+                  _t('calendar_types_button'),
                   style: AppTypography.mono.copyWith(
                     fontSize: 12,
                     fontWeight: FontWeight.w800,
@@ -841,11 +880,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
           size: isYearly ? 40 : 50,
         ),
         const SizedBox(width: 10),
-        _squareControlButton(
-          icon: CupertinoIcons.add,
-          onTap: _showAddEvent,
-          filled: false,
-          size: isYearly ? 40 : 56,
+        // The guide's next click: this is where an event is booked.
+        FirstRunBeacon(
+          step: FirstRunStep.eventCreate,
+          radius: 14,
+          child: _squareControlButton(
+            icon: CupertinoIcons.add,
+            onTap: _showAddEvent,
+            filled: false,
+            size: isYearly ? 40 : 56,
+          ),
         ),
       ],
     );
@@ -895,17 +939,27 @@ class _CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
-  Widget _buildCalendarPanel(List<CalendarEvent> events) {
+  Widget _buildCalendarPanel(
+    List<CalendarEvent> events, {
+    required bool eventsPending,
+    required bool colorsPending,
+  }) {
     if (_displayMode == _CalendarDisplayMode.yearly) {
-      return _buildYearlyView(events);
+      return _buildYearlyView(events, pending: eventsPending);
     }
     if (_displayMode == _CalendarDisplayMode.monthly) {
-      return _buildMonthlyView(events);
+      return _buildMonthlyView(events, pending: colorsPending);
     }
     return _buildDailyView(events);
   }
 
-  Widget _buildYearlyView(List<CalendarEvent> events) {
+  /// The year: the months are real; while the events are [pending] each month
+  /// holds a bone where its count goes. A month left without events lets its
+  /// name settle back to the middle instead of jumping there.
+  Widget _buildYearlyView(
+    List<CalendarEvent> events, {
+    required bool pending,
+  }) {
     return GridView.builder(
       key: const ValueKey('yearly'),
       physics: const NeverScrollableScrollPhysics(),
@@ -965,29 +1019,48 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                if (count > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
+                // The badge's slot is kept in every month, with or without
+                // events, so the month name sits at the same height in the
+                // skeleton and in every loaded tile.
+                SizedBox(
+                  height: _monthBadgeHeight,
+                  child: BoneSwap(
+                    pending: pending,
+                    bone: const Bone(
+                      width: 24,
+                      height: _monthBadgeHeight,
+                      radius: 9,
                     ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(9),
-                      color: const Color(0xFF2563EB).withValues(alpha: 0.22),
-                      border: Border.all(
-                        color: const Color(0xFF3B82F6).withValues(alpha: 0.55),
-                        width: 0.9,
-                      ),
-                    ),
-                    child: Text(
-                      '$count',
-                      style: AppTypography.mono.copyWith(
-                        fontSize: 10,
-                        color: const Color(0xFF93C5FD),
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                    child: count > 0
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(9),
+                              color: const Color(
+                                0xFF2563EB,
+                              ).withValues(alpha: 0.22),
+                              border: Border.all(
+                                color: const Color(
+                                  0xFF3B82F6,
+                                ).withValues(alpha: 0.55),
+                                width: 0.9,
+                              ),
+                            ),
+                            child: Text(
+                              '$count',
+                              style: AppTypography.mono.copyWith(
+                                fontSize: 10,
+                                color: const Color(0xFF93C5FD),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
                   ),
+                ),
               ],
             ),
           ),
@@ -996,7 +1069,32 @@ class _CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
-  Widget _buildMonthlyView(List<CalendarEvent> events) {
+  /// A typical free-time figure, the width its bone takes.
+  static const _typicalFreeTime = '13h30m';
+
+  /// The laid-out width of [text] in [style] at the screen's text scale.
+  double _textWidth(String text, TextStyle style) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
+  /// A month's count badge: its line box, 3 pt above and below, and its
+  /// border.
+  static const double _monthBadgeHeight = 19.8;
+
+  /// The month: the grid of days is real; while the events (or their colours)
+  /// are [pending] each day of the month holds a bone where its bars go.
+  Widget _buildMonthlyView(
+    List<CalendarEvent> events, {
+    required bool pending,
+  }) {
     final monthStart = DateTime(_currentDate.year, _currentDate.month, 1);
     final days = _monthGridDays(monthStart);
     final weekdayLabels = [
@@ -1090,30 +1188,44 @@ class _CalendarScreenState extends State<CalendarScreen> {
                         ),
                       ),
                       const Spacer(),
-                      if (dayEvents.isNotEmpty)
-                        ...dayEvents
-                            .take(2)
-                            .map(
-                              (event) => Padding(
-                                padding: const EdgeInsets.only(bottom: 3),
-                                child: Container(
-                                  height: 4.5,
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(99),
-                                    color: _eventColor(event),
+                      BoneSwap(
+                        pending: pending && inMonth,
+                        bone: const Padding(
+                          padding: EdgeInsets.only(bottom: 3),
+                          child: Bone(height: 4.5, radius: 99),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ...dayEvents
+                                .take(2)
+                                .map(
+                                  (event) => Padding(
+                                    padding: const EdgeInsets.only(bottom: 3),
+                                    child: Container(
+                                      height: 4.5,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(
+                                          99,
+                                        ),
+                                        color: _eventColor(event),
+                                      ),
+                                    ),
                                   ),
                                 ),
+                            if (dayEvents.length > 2)
+                              Text(
+                                '+${dayEvents.length - 2}',
+                                style: AppTypography.mono.copyWith(
+                                  fontSize: 9,
+                                  color: AppColors.tertiaryLabel,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
-                            ),
-                      if (dayEvents.length > 2)
-                        Text(
-                          '+${dayEvents.length - 2}',
-                          style: AppTypography.mono.copyWith(
-                            fontSize: 9,
-                            color: AppColors.tertiaryLabel,
-                            fontWeight: FontWeight.w700,
-                          ),
+                          ],
                         ),
+                      ),
                     ],
                   ),
                 ),
@@ -1156,6 +1268,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
             height: 0.6,
             color: AppColors.glassBorder.withValues(alpha: 0.5),
           ),
+          _allDayDailySection(events),
           Expanded(
             child: ListView.builder(
               padding: EdgeInsets.zero,
@@ -1273,15 +1386,95 @@ class _CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
+  /// All-day events (no start time) don't map to any hour, so the hourly
+  /// timeline can't show them. Surface them in a dedicated band at the top of
+  /// the daily view, otherwise they'd be invisible in this mode.
+  Widget _allDayDailySection(List<CalendarEvent> events) {
+    final allDay = _eventsForDay(_currentDate, events)
+        .where((event) => event.eventTime == null)
+        .toList();
+    if (allDay.isEmpty) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: AppColors.glassBorder.withValues(alpha: 0.32),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _t('calendar_event_all_day').toUpperCase(),
+            style: AppTypography.mono.copyWith(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.2,
+              color: AppColors.tertiaryLabel,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ...allDay.map(
+            (event) => Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  color: _eventColor(event).withValues(alpha: 0.16),
+                  border: Border.all(
+                    color: _eventColor(event).withValues(alpha: 0.65),
+                    width: 0.7,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        event.title,
+                        style: AppTypography.mono.copyWith(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.label,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      _eventMetaLabel(event),
+                      style: AppTypography.mono.copyWith(
+                        fontSize: 9,
+                        color: AppColors.secondaryLabel,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStatsPanel({
     required _DayOverloadInfo overloadInfo,
     required _FocusSuggestion focusSuggestion,
     required _FreeTimeInfo freeTime,
     required _HabitConflict habitConflict,
     required _WeekAnalysis weekAnalysis,
+    required bool pending,
   }) {
     return ListView(
       key: const ValueKey('stats'),
+      physics: pending ? const NeverScrollableScrollPhysics() : null,
       padding: EdgeInsets.zero,
       children: [
         if (overloadInfo.overloaded)
@@ -1312,10 +1505,24 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 ),
             color: AppColors.success,
           ),
-        _freeTimeFocusCard(freeTime, focusSuggestion),
+        _freeTimeFocusCard(freeTime, focusSuggestion, pending: pending),
         const SizedBox(height: 18),
-        _weekOverviewCard(weekAnalysis),
+        _weekOverviewCard(weekAnalysis, pending: pending),
       ],
+    );
+  }
+
+  /// A line of the stats that the events fill: a bone, held to the left like
+  /// the text it stands for, until they are read.
+  Widget _statLine({
+    required bool pending,
+    required Widget bone,
+    required Widget child,
+  }) {
+    return BoneSwap(
+      pending: pending,
+      bone: Align(alignment: Alignment.centerLeft, child: bone),
+      child: Align(alignment: Alignment.centerLeft, child: child),
     );
   }
 
@@ -1371,20 +1578,42 @@ class _CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
+  /// The day's free time. While the events are [pending] the icon and title
+  /// are real; the figure and the two lines about it are bones.
   Widget _freeTimeFocusCard(
     _FreeTimeInfo freeTime,
-    _FocusSuggestion focusSuggestion,
-  ) {
+    _FocusSuggestion focusSuggestion, {
+    required bool pending,
+  }) {
     final timeLabel =
         '${freeTime.freeTimeHours}h${freeTime.freeTimeRemainingMinutes > 0 ? '${freeTime.freeTimeRemainingMinutes}m' : ''}';
-    final canStart = focusSuggestion.suggest;
+    final timeStyle = AppTypography.title3.copyWith(
+      fontSize: 38,
+      fontWeight: FontWeight.w800,
+      color: AppColors.label,
+      height: 0.95,
+      letterSpacing: -0.6,
+    );
+    final reasonStyle = AppTypography.subhead.copyWith(
+      fontSize: 13,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
+    final ctaStyle = AppTypography.subhead.copyWith(
+      fontSize: 12,
+      color: AppColors.secondaryLabel,
+      fontWeight: FontWeight.w500,
+    );
+    final canStart = !pending && focusSuggestion.suggest;
     final reasonLine = focusSuggestion.reason == 'no_events'
         ? _t('calendar_focus_reason_no_events')
         : focusSuggestion.reason == 'light_schedule'
         ? _t('calendar_focus_reason_light_schedule')
         : _t('calendar_focus_reason_busy_schedule');
     final ctaLine = canStart
-        ? 'Start a ${focusSuggestion.recommendedDuration}-min focus session'
+        ? _t(
+            'l16b_calendar_start_focus',
+          ).replaceAll('{minutes}', '${focusSuggestion.recommendedDuration}')
         : reasonLine;
 
     return GlassCard(
@@ -1423,27 +1652,32 @@ class _CalendarScreenState extends State<CalendarScreen> {
               ),
               const SizedBox(width: 14),
               Expanded(
-                child: Text(
-                  'Real Free Time',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.headline.copyWith(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.label,
+                // Shrinks rather than cut: "Vrai temps libre" stays whole
+                // beside a long figure on the smallest phones.
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _t('calendar_real_free_time'),
+                    maxLines: 1,
+                    style: AppTypography.headline.copyWith(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.label,
+                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 12),
-              Text(
-                timeLabel,
-                style: AppTypography.title3.copyWith(
-                  fontSize: 38,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.label,
-                  height: 0.95,
-                  letterSpacing: -0.6,
+              BoneSwap(
+                pending: pending,
+                // As wide as a typical figure, so the title beside it is cut
+                // at the same place before and after the figure arrives.
+                bone: Bone.text(
+                  timeStyle,
+                  width: _textWidth(_typicalFreeTime, timeStyle),
                 ),
+                child: Text(timeLabel, style: timeStyle),
               ),
             ],
           ),
@@ -1455,37 +1689,37 @@ class _CalendarScreenState extends State<CalendarScreen> {
               color: AppColors.glassBorder.withValues(alpha: 0.32),
             ),
           ),
-          // --- Bottom: Focus suggestion (tappable when canStart) -------
+          // --- Bottom: Blackout suggestion (tappable when canStart) ----
           GestureDetector(
-            onTap: canStart ? () => context.push('/focus') : null,
+            onTap: canStart ? () => context.push('/ceo-mode') : null,
             behavior: HitTestBehavior.opaque,
             child: Opacity(
-              opacity: canStart ? 1 : 0.55,
+              opacity: canStart || pending ? 1 : 0.55,
               child: Row(
                 children: [
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          reasonLine,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.subhead.copyWith(
-                            fontSize: 13,
-                            color: AppColors.label,
-                            fontWeight: FontWeight.w600,
+                        _statLine(
+                          pending: pending,
+                          bone: Bone.text(reasonStyle, width: 168),
+                          child: Text(
+                            reasonLine,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: reasonStyle,
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          ctaLine,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.subhead.copyWith(
-                            fontSize: 12,
-                            color: AppColors.secondaryLabel,
-                            fontWeight: FontWeight.w500,
+                        _statLine(
+                          pending: pending,
+                          bone: Bone.text(ctaStyle, width: 122),
+                          child: Text(
+                            ctaLine,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: ctaStyle,
                           ),
                         ),
                       ],
@@ -1508,7 +1742,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
     );
   }
 
-  Widget _weekOverviewCard(_WeekAnalysis weekAnalysis) {
+  /// The week in four figures. While the events are [pending] the tiles,
+  /// icons and labels are real; the figures are bones.
+  Widget _weekOverviewCard(
+    _WeekAnalysis weekAnalysis, {
+    required bool pending,
+  }) {
     return GlassCard(
       padding: const EdgeInsets.all(18),
       borderRadius: 24,
@@ -1545,6 +1784,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 value: '${weekAnalysis.totalEventHours}h',
                 label: _t('calendar_week_scheduled'),
                 color: AppColors.accent,
+                pending: pending,
               ),
               const SizedBox(width: 12),
               _weekTile(
@@ -1552,6 +1792,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 value: '${weekAnalysis.importantEventHours}h',
                 label: _t('calendar_week_important'),
                 color: AppColors.warning,
+                pending: pending,
               ),
             ],
           ),
@@ -1563,6 +1804,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 value: '${weekAnalysis.freeTimeHours}h',
                 label: _t('calendar_week_free_time'),
                 color: AppColors.success,
+                pending: pending,
               ),
               const SizedBox(width: 12),
               _weekTile(
@@ -1570,6 +1812,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 value: '${weekAnalysis.percentageImportant}%',
                 label: _t('calendar_week_priority'),
                 color: AppColors.rankAccent,
+                pending: pending,
               ),
             ],
           ),
@@ -1583,7 +1826,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
     required String value,
     required String label,
     required Color color,
+    required bool pending,
   }) {
+    final valueStyle = AppTypography.title3.copyWith(
+      fontSize: 26,
+      fontWeight: FontWeight.w800,
+      color: AppColors.label,
+      height: 0.95,
+      letterSpacing: -0.4,
+    );
     return Expanded(
       child: Container(
         constraints: const BoxConstraints(minHeight: 110),
@@ -1601,15 +1852,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
           children: [
             Icon(icon, color: color, size: 18),
             const SizedBox(height: 10),
-            Text(
-              value,
-              style: AppTypography.title3.copyWith(
-                fontSize: 26,
-                fontWeight: FontWeight.w800,
-                color: AppColors.label,
-                height: 0.95,
-                letterSpacing: -0.4,
-              ),
+            _statLine(
+              pending: pending,
+              bone: Bone.text(valueStyle, width: label.length.isEven ? 44 : 36),
+              child: Text(value, style: valueStyle),
             ),
             const SizedBox(height: 6),
             Text(

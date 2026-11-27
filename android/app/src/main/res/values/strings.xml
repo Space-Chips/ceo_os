@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">WakeApp</string>
-    <string name="accessibility_service_description">WakeApp Focus Mode Blocker</string>
+    <string name="accessibility_service_description">WakeApp blocks the apps and the websites you choose, and applies Blackout. It reads the apps shown on screen and the address shown in browsers. What it reads stays on your device.</string>
+    <string name="blocking_channel_name">Blocking</string>
 </resources>

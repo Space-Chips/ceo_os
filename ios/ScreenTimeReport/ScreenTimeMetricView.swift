@@ -9,11 +9,21 @@ struct ScreenTimeMetricConfiguration {
 }
 
 enum ScreenTimeMetricFormatter {
-    static func string(from duration: TimeInterval) -> String {
+    /// "2h 14m" in English, "2 h 14" in French.
+    static func string(from duration: TimeInterval, french: Bool) -> String {
         let totalMinutes = max(0, Int(duration.rounded() / 60.0))
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
-        return "\(hours)h \(String(format: "%02d", minutes))m"
+        let padded = String(format: "%02d", minutes)
+        return french ? "\(hours) h \(padded)" : "\(hours)h \(padded)m"
+    }
+}
+
+/// The app language, written to the App Group by the app. Missing or unknown
+/// means English, as the extension always was.
+enum ScreenTimeLanguage {
+    static func isFrench() -> Bool {
+        appGroupDefaults()?.string(forKey: "screen_time_language") == "fr"
     }
 }
 

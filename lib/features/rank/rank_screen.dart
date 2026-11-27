@@ -2,92 +2,147 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/access/screen_time_home.dart';
 import 'package:provider/provider.dart';
 
 import '../../components/components.dart';
 import '../../core/models/user_models.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/theme_provider.dart';
-import '../../core/repositories/focus_repository.dart';
+import '../../core/repositories/win_streak_repository.dart';
 import '../../core/repositories/user_repository.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/rank_art.dart';
 import '../../components/ambient_backdrop.dart';
 import '../../components/glass_card.dart';
+import '../../components/skeleton.dart';
 
 class RankScreen extends StatefulWidget {
-  const RankScreen({super.key});
+  const RankScreen({super.key, this.users, this.winStreaks});
+
+  /// Where the rank, the streak and the profile are read. The repositories
+  /// unless a test says otherwise.
+  final UserRepository? users;
+  final WinStreakRepository? winStreaks;
 
   @override
   State<RankScreen> createState() => _RankScreenState();
 }
 
 class _RankScreenState extends State<RankScreen> {
-  final UserRepository _repository = UserRepository();
-  final FocusRepository _focusRepository = FocusRepository();
+  late final UserRepository _repository = widget.users ?? UserRepository();
+  late final WinStreakRepository _winStreakRepository =
+      widget.winStreaks ?? WinStreakRepository();
 
   UserRank? _rank;
   WinStreak? _streak;
   int _daysInApp = 0;
-  int _focusSessionsCompleted = 0;
-  bool _loading = true;
+  int _sessionsCompleted = 0;
+
+  /// Set once the first read is done. Until then the page stands as its
+  /// skeleton; it never goes back to it.
+  bool _hasLoaded = false;
 
   String _t(String key) => context.read<LanguageProvider>().t(key);
 
   List<_RankTierData> get _tiers => [
+    // Mirrors refresh_user_gamification exactly — see
+    // supabase/migrations/20260817_rank_criteria_blackout.sql. This list is
+    // display only: if it drifts from the function, the screen promises the
+    // user requirements the server does not apply.
     _RankTierData(
       name: 'Awakened',
-      requirements: ['500 day streak', '250h Focus', '250h CEO'],
+      requirements: [
+        _Requirement(_RequirementKind.streakDays, 500),
+        _Requirement(_RequirementKind.blackoutHours, 500),
+      ],
     ),
     _RankTierData(
       name: 'Immortal',
-      requirements: ['365 day streak', '200h Focus', '100h CEO'],
+      requirements: [
+        _Requirement(_RequirementKind.streakDays, 365),
+        _Requirement(_RequirementKind.blackoutHours, 300),
+      ],
     ),
     _RankTierData(
       name: 'Diamond',
-      requirements: ['180 day streak', '200h Focus'],
+      requirements: [
+        _Requirement(_RequirementKind.streakDays, 180),
+        _Requirement(_RequirementKind.blackoutHours, 200),
+      ],
     ),
     _RankTierData(
       name: 'Platinum',
-      requirements: ['90 day streak', '60h Focus'],
+      requirements: [
+        _Requirement(_RequirementKind.streakDays, 90),
+        _Requirement(_RequirementKind.blackoutHours, 60),
+      ],
     ),
-    _RankTierData(name: 'Gold', requirements: ['50 day streak']),
+    _RankTierData(
+      name: 'Gold',
+      requirements: [_Requirement(_RequirementKind.streakDays, 50)],
+    ),
     _RankTierData(
       name: 'Silver',
-      requirements: ['15 days in app', '10 day streak'],
+      requirements: [
+        _Requirement(_RequirementKind.daysInApp, 15),
+        _Requirement(_RequirementKind.streakDays, 10),
+      ],
     ),
-    _RankTierData(name: 'Bronze', requirements: ['Starting rank']),
-    _RankTierData(name: 'Sleeping', requirements: ['Start your first streak']),
+    _RankTierData(
+      name: 'Bronze',
+      requirements: [_Requirement(_RequirementKind.firstBlackout)],
+    ),
+    _RankTierData(
+      name: 'Sleeping',
+      requirements: [_Requirement(_RequirementKind.firstStreak)],
+    ),
   ];
 
   @override
   void initState() {
     super.initState();
+    // The rank, streak, profile and session count the device holds are on the
+    // first frame (L39); the reads below only bring them up to date.
+    final rank = _repository.peekUserRank();
+    final streak = _repository.peekWinStreak();
+    final profile = _repository.peekProfile();
+    final sessions = _winStreakRepository.peekCompletedSessionCount();
+    if (rank != null && streak != null && profile != null && sessions != null) {
+      _apply(rank.rank, streak.streak, profile.profile, sessions);
+    }
     _load();
   }
 
   Future<void> _load() async {
-    if (mounted) setState(() => _loading = true);
+    // The server recomputes the rank first; the reads after it can then run
+    // side by side.
     await _repository.refreshLeaderboardForMe();
-    final rank = await _repository.getUserRank();
-    final streak = await _repository.getWinStreak();
-    final profile = await _repository.getProfile();
-    final focusSessionsCompleted = await _focusRepository
-        .getCompletedSessionCount();
+    final (rank, streak, profile, sessionsCompleted) = await (
+      _repository.getUserRank(),
+      _repository.getWinStreak(),
+      _repository.getProfile(),
+      _winStreakRepository.completedSessionCount(),
+    ).wait;
+    if (!mounted) return;
+    setState(() => _apply(rank, streak, profile, sessionsCompleted));
+  }
+
+  void _apply(
+    UserRank? rank,
+    WinStreak? streak,
+    Profile? profile,
+    int sessionsCompleted,
+  ) {
     final createdAt = profile?.createdAt;
-    final daysInApp = createdAt == null
+    _rank = rank;
+    _streak = streak;
+    _daysInApp = createdAt == null
         ? 0
         : DateTime.now().difference(createdAt).inDays + 1;
-
-    if (!mounted) return;
-    setState(() {
-      _rank = rank;
-      _streak = streak;
-      _daysInApp = daysInApp;
-      _focusSessionsCompleted = focusSessionsCompleted;
-      _loading = false;
-    });
+    _sessionsCompleted = sessionsCompleted;
+    _hasLoaded = true;
   }
 
   _RankTierData _currentTier() {
@@ -117,7 +172,10 @@ class _RankScreenState extends State<RankScreen> {
   }
 
   _RankTierData _localFallbackTier() {
-    if (_daysInApp >= 7 && _focusSessionsCompleted >= 1) {
+    // No seven-day gate: Bronze is one completed Blackout session, matching both
+    // refresh_user_gamification and UserRepository._resolveBronzeFallback. When
+    // these three disagree, the screen shows a rank the profile does not hold.
+    if (_sessionsCompleted >= 1) {
       return _tiers[6];
     }
     return _tiers[7];
@@ -143,26 +201,16 @@ class _RankScreenState extends State<RankScreen> {
 
     final progress = <double>[];
     for (final requirement in next.requirements) {
-      final normalized = requirement.toLowerCase().trim();
-      if (normalized.contains('day streak')) {
-        final target = int.tryParse(
-          RegExp(r'(\d+)').firstMatch(normalized)?.group(1) ?? '',
+      if (requirement.kind == _RequirementKind.streakDays &&
+          requirement.amount > 0) {
+        progress.add(
+          ((_streak?.currentStreak ?? 0) / requirement.amount)
+              .clamp(0, 1)
+              .toDouble(),
         );
-        if (target != null && target > 0) {
-          progress.add(
-            ((_streak?.currentStreak ?? 0) / target).clamp(0, 1).toDouble(),
-          );
-          continue;
-        }
-      }
-      if (normalized.contains('days in app')) {
-        final target = int.tryParse(
-          RegExp(r'(\d+)').firstMatch(normalized)?.group(1) ?? '',
-        );
-        if (target != null && target > 0) {
-          progress.add((_daysInApp / target).clamp(0, 1).toDouble());
-          continue;
-        }
+      } else if (requirement.kind == _RequirementKind.daysInApp &&
+          requirement.amount > 0) {
+        progress.add((_daysInApp / requirement.amount).clamp(0, 1).toDouble());
       }
     }
 
@@ -179,44 +227,51 @@ class _RankScreenState extends State<RankScreen> {
   Widget build(BuildContext context) {
     context.watch<ThemeProvider>();
     context.watch<LanguageProvider>().languageCode;
-    final current = _currentTier();
-    final next = _nextTier(current);
 
     return CupertinoPageScaffold(
       backgroundColor: AppColors.background,
       child: AmbientBackdrop(
-        child: _loading
-            ? Center(
-                child: CupertinoActivityIndicator(
-                  color: AppColors.primaryOrange,
-                ),
-              )
-            : SafeArea(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-                  children: [
-                    _topBar(),
-                    const SizedBox(height: 10),
-                    _currentRankHero(current),
-                    const SizedBox(height: 14),
-                    _pathSection(current, next),
-                    const SizedBox(height: 14),
-                    _statsSection(),
-                    const SizedBox(height: 14),
-                    Text(
-                      _t('rank_ladder'),
-                      style: AppTypography.mono.copyWith(
-                        fontSize: 24,
-                        color: AppColors.label,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ..._tiers.map((tier) => _tierCard(tier, current)),
-                  ],
-                ),
-              ),
+        child: SafeArea(
+          child: SkeletonSwap(
+            loading: !_hasLoaded,
+            skeleton: (_) => _page(loaded: false),
+            child: (_) => _page(loaded: true),
+          ),
+        ),
       ),
+    );
+  }
+
+  /// The page, or before the first read its skeleton: the bar, the frames, the
+  /// titles and the whole ladder are known and drawn for real; what depends on
+  /// the account (the rank, the path, the figures, where each tier stands) is a
+  /// bone.
+  Widget _page({required bool loaded}) {
+    final current = loaded ? _currentTier() : null;
+    final next = current == null ? null : _nextTier(current);
+    return ListView(
+      physics: loaded ? null : const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+      children: [
+        _topBar(),
+        const SizedBox(height: 10),
+        _currentRankHero(current),
+        const SizedBox(height: 14),
+        _pathSection(current, next),
+        const SizedBox(height: 14),
+        _statsSection(loaded: loaded),
+        const SizedBox(height: 14),
+        Text(
+          _t('rank_ladder'),
+          style: AppTypography.mono.copyWith(
+            fontSize: 24,
+            color: AppColors.label,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        const SizedBox(height: 8),
+        ..._tiers.map((tier) => _tierCard(tier, current)),
+      ],
     );
   }
 
@@ -228,7 +283,7 @@ class _RankScreenState extends State<RankScreen> {
           CupertinoButton(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             minimumSize: Size.zero,
-            onPressed: () => context.go('/screen-time-manager'),
+            onPressed: () => goToScreenTimeHome(context),
             child: Row(
               children: [
                 Icon(
@@ -277,7 +332,14 @@ class _RankScreenState extends State<RankScreen> {
     );
   }
 
-  Widget _currentRankHero(_RankTierData tier) {
+  /// The rank held; its art and name are bones while [tier] is not read.
+  Widget _currentRankHero(_RankTierData? tier) {
+    final nameStyle = AppTypography.largeTitle.copyWith(
+      fontSize: 52,
+      color: AppColors.label,
+      fontWeight: FontWeight.w700,
+      height: 0.95,
+    );
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -304,31 +366,53 @@ class _RankScreenState extends State<RankScreen> {
       ),
       child: Column(
         children: [
-          _rankIconContainer(tier, iconSize: 120),
+          if (tier == null)
+            const SizedBox.square(
+              dimension: 120,
+              child: Center(child: Bone.circle(size: 100)),
+            )
+          else
+            _rankIconContainer(tier, iconSize: 120),
           const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                _localizedTierName(tier.name),
-                style: AppTypography.largeTitle.copyWith(
-                  fontSize: 52,
-                  color: AppColors.label,
-                  fontWeight: FontWeight.w700,
-                  height: 0.95,
-                ),
+          if (tier == null)
+            Bone.text(nameStyle, width: 168)
+          else
+            SizedBox(
+              width: double.infinity,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(_localizedTierName(tier.name), style: nameStyle),
               ),
             ),
-          ),
         ],
       ),
     );
   }
 
-  Widget _pathSection(_RankTierData current, _RankTierData? next) {
+  /// Lengths of the placeholder requirements, as a share of their line.
+  static const List<double> _requirementBoneWidths = [0.62, 0.46];
+
+  /// The way to the next tier. Before the first read ([current] null) its
+  /// title, figure and requirements are bones inside the real card.
+  Widget _pathSection(_RankTierData? current, _RankTierData? next) {
+    final loading = current == null;
     final progressPercent = _nextRankProgressPercent(next);
-    final serverBehind = _serverRankIsBehind(current);
+    final serverBehind = !loading && _serverRankIsBehind(current);
+    final titleStyle = AppTypography.callout.copyWith(
+      fontSize: 16,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
+    final percentStyle = AppTypography.footnote.copyWith(
+      fontSize: 13,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
+    final requirementStyle = AppTypography.callout.copyWith(
+      fontSize: 14,
+      color: AppColors.secondaryLabel.withValues(alpha: 0.85),
+      fontWeight: FontWeight.w600,
+    );
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: _rankCardDecoration(radius: 20),
@@ -343,22 +427,21 @@ class _RankScreenState extends State<RankScreen> {
                 color: AppColors.rankAccent,
               ),
               const SizedBox(width: 8),
-              Text(
-                next == null
-                    ? _t('rank_top_reached')
-                    : _t(
-                        'rank_path_to',
-                      ).replaceAll('{rank}', _localizedTierName(next.name)),
-                style: AppTypography.callout.copyWith(
-                  fontSize: 16,
-                  color: AppColors.label,
-                  fontWeight: FontWeight.w600,
+              if (loading)
+                Bone.text(titleStyle, width: 148)
+              else
+                Text(
+                  next == null
+                      ? _t('rank_top_reached')
+                      : _t(
+                          'rank_path_to',
+                        ).replaceAll('{rank}', _localizedTierName(next.name)),
+                  style: titleStyle,
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 14),
-          if (next != null) ...[
+          if (loading || next != null) ...[
             Row(
               children: [
                 Text(
@@ -370,50 +453,60 @@ class _RankScreenState extends State<RankScreen> {
                   ),
                 ),
                 const Spacer(),
-                Text(
-                  '${progressPercent.round()}%',
-                  style: AppTypography.footnote.copyWith(
-                    fontSize: 13,
-                    color: AppColors.label,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                if (loading)
+                  Bone.text(percentStyle, width: 30)
+                else
+                  Text('${progressPercent.round()}%', style: percentStyle),
               ],
             ),
             const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: Container(
-                height: 8,
-                width: double.infinity,
-                color: AppColors.border,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween<double>(
-                      begin: 0,
-                      end: (progressPercent / 100).clamp(0, 1),
-                    ),
-                    duration: const Duration(milliseconds: 500),
-                    curve: Curves.easeOut,
-                    builder: (context, value, child) {
-                      return FractionallySizedBox(
-                        widthFactor: value,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: AppColors.rankAccent,
-                            borderRadius: BorderRadius.circular(6),
+            if (loading)
+              const Bone(height: 8, radius: 6)
+            else
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  height: 8,
+                  width: double.infinity,
+                  color: AppColors.border,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween<double>(
+                        begin: 0,
+                        end: (progressPercent / 100).clamp(0, 1),
+                      ),
+                      duration: const Duration(milliseconds: 500),
+                      curve: Curves.easeOut,
+                      builder: (context, value, child) {
+                        return FractionallySizedBox(
+                          widthFactor: value,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: AppColors.rankAccent,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 ),
               ),
-            ),
             const SizedBox(height: 16),
           ],
-          if (next == null)
+          if (loading)
+            for (final width in _requirementBoneWidths)
+              _requirementRow(
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: width,
+                    child: Bone.text(requirementStyle),
+                  ),
+                ),
+              )
+          else if (next == null)
             Text(
               _t('rank_highest_tier'),
               style: AppTypography.footnote.copyWith(
@@ -445,45 +538,37 @@ class _RankScreenState extends State<RankScreen> {
             const SizedBox(height: 12),
           ] else
             ...next.requirements.map(
-              (req) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    color: AppColors.white.withValues(alpha: 0.04),
-                    border: Border.all(
-                      color: AppColors.white.withValues(alpha: 0.08),
-                      width: 1,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        CupertinoIcons.bolt,
-                        size: 18,
-                        color: AppColors.rankAccent,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          req,
-                          style: AppTypography.callout.copyWith(
-                            fontSize: 14,
-                            color: AppColors.secondaryLabel.withValues(
-                              alpha: 0.85,
-                            ),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              (req) => _requirementRow(
+                Text(_requirementLabel(req), style: requirementStyle),
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  /// One requirement of the next tier, its wording given by [label].
+  Widget _requirementRow(Widget label) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          color: AppColors.white.withValues(alpha: 0.04),
+          border: Border.all(
+            color: AppColors.white.withValues(alpha: 0.08),
+            width: 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(CupertinoIcons.bolt, size: 18, color: AppColors.rankAccent),
+            const SizedBox(width: 10),
+            Expanded(child: label),
+          ],
+        ),
       ),
     );
   }
@@ -509,6 +594,17 @@ class _RankScreenState extends State<RankScreen> {
       default:
         return language.t('rank_asleep');
     }
+  }
+
+  String _requirementLabel(_Requirement requirement) {
+    final key = switch (requirement.kind) {
+      _RequirementKind.streakDays => 'l16b_rank_req_streak_days',
+      _RequirementKind.daysInApp => 'l16b_rank_req_days_in_app',
+      _RequirementKind.blackoutHours => 'l16b_rank_req_blackout_hours',
+      _RequirementKind.firstBlackout => 'l16b_rank_req_first_blackout',
+      _RequirementKind.firstStreak => 'l16b_rank_req_first_streak',
+    };
+    return _t(key).replaceAll('{count}', '${requirement.amount}');
   }
 
   BoxDecoration _rankCardDecoration({required double radius}) {
@@ -540,7 +636,7 @@ class _RankScreenState extends State<RankScreen> {
     );
   }
 
-  Widget _statsSection() {
+  Widget _statsSection({required bool loaded}) {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: _rankCardDecoration(radius: 20),
@@ -557,20 +653,39 @@ class _RankScreenState extends State<RankScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          _statRow(_t('rank_days_in_app'), '$_daysInApp'),
+          _statRow(
+            _t('rank_days_in_app'),
+            loaded ? '$_daysInApp' : null,
+            boneWidth: 30,
+          ),
           const SizedBox(height: 10),
           _statRow(
             _t('rank_streak'),
-            _t(
-              'rank_days_value',
-            ).replaceAll('{count}', '${_streak?.currentStreak ?? 0}'),
+            loaded
+                ? _t(
+                    'rank_days_value',
+                  ).replaceAll('{count}', '${_streak?.currentStreak ?? 0}')
+                : null,
+            highlight: true,
+            boneWidth: 64,
           ),
         ],
       ),
     );
   }
 
-  Widget _statRow(String label, String value) {
+  /// A figure of the account; a bone of [boneWidth] while [value] is not read.
+  Widget _statRow(
+    String label,
+    String? value, {
+    bool highlight = false,
+    double boneWidth = 40,
+  }) {
+    final valueStyle = AppTypography.mono.copyWith(
+      fontSize: 17,
+      color: highlight ? const Color(0xFFFF9D43) : AppColors.label,
+      fontWeight: FontWeight.w900,
+    );
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
@@ -598,26 +713,29 @@ class _RankScreenState extends State<RankScreen> {
               ),
             ),
           ),
-          Text(
-            value,
-            style: AppTypography.mono.copyWith(
-              fontSize: 17,
-              color: label == 'Streak'
-                  ? const Color(0xFFFF9D43)
-                  : AppColors.label,
-              fontWeight: FontWeight.w900,
-            ),
-          ),
+          if (value == null)
+            Bone.text(valueStyle, width: boneWidth)
+          else
+            Text(value, style: valueStyle),
         ],
       ),
     );
   }
 
-  Widget _tierCard(_RankTierData tier, _RankTierData current) {
-    final currentIndex = _tiers.indexWhere((t) => t.name == current.name);
+  /// One tier of the ladder. Its art, name and requirements are fixed; where
+  /// it stands for the account is a bone until [current] is read.
+  Widget _tierCard(_RankTierData tier, _RankTierData? current) {
+    final currentIndex = current == null
+        ? -1
+        : _tiers.indexWhere((t) => t.name == current.name);
     final thisIndex = _tiers.indexWhere((t) => t.name == tier.name);
-    final isCurrent = thisIndex == currentIndex;
+    final isCurrent = current != null && thisIndex == currentIndex;
     final unlocked = thisIndex >= currentIndex;
+    final statusStyle = AppTypography.mono.copyWith(
+      fontSize: 11,
+      color: unlocked ? AppColors.success : AppColors.tertiaryLabel,
+      fontWeight: FontWeight.w700,
+    );
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -629,8 +747,8 @@ class _RankScreenState extends State<RankScreen> {
         border: Border.all(
           color: isCurrent
               ? tier.ring.first.withValues(alpha: 0.72)
-              : AppColors.glassBorder.withValues(alpha: 0.7),
-          width: isCurrent ? 0.95 : 0.7,
+              : AppColors.glassBorder.withValues(alpha: 0.45),
+          width: isCurrent ? 0.95 : 0.5,
         ),
         gradientColors: isCurrent
             ? [
@@ -652,7 +770,7 @@ class _RankScreenState extends State<RankScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    tier.name,
+                    _localizedTierName(tier.name),
                     style: AppTypography.mono.copyWith(
                       fontSize: 20,
                       color: AppColors.label,
@@ -661,7 +779,7 @@ class _RankScreenState extends State<RankScreen> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    tier.requirements.join(' + '),
+                    tier.requirements.map(_requirementLabel).join(' + '),
                     style: AppTypography.mono.copyWith(
                       fontSize: 12,
                       color: AppColors.secondaryLabel,
@@ -670,7 +788,11 @@ class _RankScreenState extends State<RankScreen> {
                 ],
               ),
             ),
-            if (isCurrent)
+            // The requirement wraps before the status, never into it.
+            const SizedBox(width: 12),
+            if (current == null)
+              Bone.text(statusStyle, width: 56)
+            else if (isCurrent)
               Icon(
                 CupertinoIcons.rosette,
                 color: const Color(0xFFFACC15),
@@ -678,12 +800,8 @@ class _RankScreenState extends State<RankScreen> {
               )
             else
               Text(
-                unlocked ? 'Unlocked' : 'Locked',
-                style: AppTypography.mono.copyWith(
-                  fontSize: 11,
-                  color: unlocked ? AppColors.success : AppColors.tertiaryLabel,
-                  fontWeight: FontWeight.w700,
-                ),
+                unlocked ? _t('rank_unlocked') : _t('rank_locked'),
+                style: statusStyle,
               ),
           ],
         ),
@@ -842,9 +960,26 @@ class _IrisPainter extends CustomPainter {
   }
 }
 
+/// What a tier asks for. The kind decides both the wording and the progress
+/// bar, so neither depends on the text shown to the user.
+enum _RequirementKind {
+  streakDays,
+  daysInApp,
+  blackoutHours,
+  firstBlackout,
+  firstStreak,
+}
+
+class _Requirement {
+  const _Requirement(this.kind, [this.amount = 0]);
+
+  final _RequirementKind kind;
+  final int amount;
+}
+
 class _RankTierData {
   final String name;
-  final List<String> requirements;
+  final List<_Requirement> requirements;
 
   const _RankTierData({required this.name, required this.requirements});
 

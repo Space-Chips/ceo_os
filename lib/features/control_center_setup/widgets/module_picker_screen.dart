@@ -4,11 +4,10 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 
 import '../../../components/liquid_button.dart';
+import '../../../core/providers/language_provider.dart';
 import '../../../core/providers/theme_provider.dart';
 import '../../../core/theme/app_colors.dart';
-import '../../../core/theme/app_typography.dart';
 import '../control_center_setup_models.dart';
-import 'control_center_preview.dart';
 import 'fly_to_slot_overlay.dart';
 import 'module_card.dart';
 import 'module_info_sheet.dart';
@@ -90,7 +89,8 @@ class _ModulePickerScreenState extends State<ModulePickerScreen>
   }
 
   Future<void> _openInfo(ControlCenterModuleItem item) async {
-    final canAdd = widget.state.remainingSlots > 0 &&
+    final canAdd =
+        widget.state.remainingSlots > 0 &&
         !widget.state.containsItemId(item.id);
     await showCupertinoModalPopup<void>(
       context: context,
@@ -106,40 +106,29 @@ class _ModulePickerScreenState extends State<ModulePickerScreen>
   @override
   Widget build(BuildContext context) {
     context.watch<ThemeProvider>();
+    final isFr = context
+        .watch<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
     final state = widget.state;
-    final selectedIds = {
-      for (final item in state.selectedModules) item.id,
-    };
+    final selectedIds = {for (final item in state.selectedModules) item.id};
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Choisis tes apps de contrôle',
-            style: AppTypography.largeTitle.copyWith(
-              fontSize: 30,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.9,
-              color: AppColors.label,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Ajoute les modules que tu veux garder à portée de main.',
-            style: AppTypography.subhead.copyWith(
-              color: AppColors.secondaryLabel.withValues(alpha: 0.72),
-              height: 1.35,
-            ),
-          ),
-          const SizedBox(height: 18),
           Expanded(
             child: ListView(
               padding: EdgeInsets.zero,
               physics: const BouncingScrollPhysics(),
               children: [
-                for (int i = 0; i < ControlCenterCatalog.mainModules.length; i++)
+                for (
+                  int i = 0;
+                  i < ControlCenterCatalog.mainModules.length;
+                  i++
+                )
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: Builder(
@@ -168,7 +157,7 @@ class _ModulePickerScreenState extends State<ModulePickerScreen>
           ),
           const SizedBox(height: 10),
           LiquidButton(
-            label: 'Continuer',
+            label: isFr ? 'Continuer' : 'Continue',
             onPressed: widget.onContinue,
           ),
         ],

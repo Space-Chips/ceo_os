@@ -14,11 +14,9 @@ struct CeoWidgetsBundle: WidgetBundle {
         CeoTodoWidget()
         CeoDashboardWidget()
         CeoHabitsWidget()
-        CeoFocusWidget()
         CeoBlackoutWidget()
         if #available(iOSApplicationExtension 18.0, *) {
             CeoWidgetsControl()
-            CeoWidgetsLiveActivity()
         }
     }
 }

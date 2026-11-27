@@ -3,8 +3,9 @@ import 'dart:io' show Platform;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
+import 'package:sign_in_with_apple/sign_in_with_apple.dart'
+    show AppleLogoPainter;
 
-import '../../components/components.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/theme/app_colors.dart';
@@ -23,7 +24,12 @@ import 'auth_support.dart';
 class AppleSignInButton extends StatefulWidget {
   final VoidCallback? onSuccess;
 
-  const AppleSignInButton({super.key, this.onSuccess});
+  /// Optional async guard run BEFORE the Apple flow starts (e.g. an age gate).
+  /// If it returns false the sign-in is aborted. This lets a single tap chain
+  /// gate → sign-in instead of forcing the user to tap twice.
+  final Future<bool> Function()? beforeSignIn;
+
+  const AppleSignInButton({super.key, this.onSuccess, this.beforeSignIn});
 
   @override
   State<AppleSignInButton> createState() => _AppleSignInButtonState();
@@ -43,6 +49,10 @@ class _AppleSignInButtonState extends State<AppleSignInButton> {
 
   Future<void> _onPressed() async {
     if (_loading) return;
+    if (widget.beforeSignIn != null) {
+      final passed = await widget.beforeSignIn!();
+      if (!passed || !mounted) return;
+    }
     setState(() => _loading = true);
     try {
       await context.read<AuthProvider>().signInWithApple();
@@ -120,19 +130,28 @@ class _AppleSignInButtonState extends State<AppleSignInButton> {
               : Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(
-                      CupertinoIcons.app_badge,
-                      // Apple's SF Symbol for the Apple logo is technically
-                      // available as a private glyph; CupertinoIcons doesn't
-                      // expose `apple.logo` so we render a stylised square
-                      // logo placeholder. Visually close enough for a 1.0
-                      // release; can swap for an SVG asset later.
-                      color: CupertinoColors.black,
-                      size: 20,
+                    // Apple's own logo, which Apple requires on this button
+                    // (a placeholder glyph is a reason for App Review to
+                    // refuse it): the path the sign_in_with_apple package
+                    // draws its official button with, at the label's size and
+                    // sitting on its baseline.
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 3),
+                      child: SizedBox(
+                        width: 15.5,
+                        height: 19,
+                        child: CustomPaint(
+                          painter: AppleLogoPainter(
+                            color: CupertinoColors.black,
+                          ),
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Text(
-                      'Sign in with Apple',
+                      context.watch<LanguageProvider>().t(
+                        'l16_sign_in_with_apple',
+                      ),
                       style: AppTypography.body.copyWith(
                         fontSize: 17,
                         fontWeight: FontWeight.w600,

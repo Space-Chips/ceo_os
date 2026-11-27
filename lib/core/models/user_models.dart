@@ -1,9 +1,28 @@
+/// A profile read that does not hide *why* it came back empty.
+///
+/// [UserRepository.getProfile] answers `null` both for "this account has no
+/// row yet" and for "we could not reach the server", and the routing cannot
+/// afford to confuse the two: the first is a brand-new user who must be set
+/// up, the second is a returning user whose setup we simply failed to look up.
+class ProfileLookup {
+  final Profile? profile;
+
+  /// Whether the server actually answered. `false` means the question is
+  /// unanswered, not answered "no".
+  final bool reached;
+
+  const ProfileLookup.found(this.profile) : reached = true;
+
+  const ProfileLookup.unreachable() : profile = null, reached = false;
+}
+
 class Profile {
   final String id;
   final String? email;
   final String? fullName;
   final String? avatarUrl;
   final bool setupCompleted;
+  final bool firstRunCompleted;
   final DateTime? deletionScheduledAt;
   final DateTime createdAt;
 
@@ -13,6 +32,7 @@ class Profile {
     this.fullName,
     this.avatarUrl,
     this.setupCompleted = false,
+    this.firstRunCompleted = false,
     this.deletionScheduledAt,
     required this.createdAt,
   });
@@ -24,6 +44,7 @@ class Profile {
       fullName: json['full_name'],
       avatarUrl: json['avatar_url'],
       setupCompleted: json['setup_completed'] as bool? ?? false,
+      firstRunCompleted: json['first_run_completed'] as bool? ?? false,
       deletionScheduledAt: json['deletion_scheduled_at'] == null
           ? null
           : DateTime.parse(json['deletion_scheduled_at']),
@@ -38,6 +59,7 @@ class Profile {
       'full_name': fullName,
       'avatar_url': avatarUrl,
       'setup_completed': setupCompleted,
+      'first_run_completed': firstRunCompleted,
       'deletion_scheduled_at': deletionScheduledAt?.toIso8601String(),
       'created_at': createdAt.toIso8601String(),
     };

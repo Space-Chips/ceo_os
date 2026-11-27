@@ -36,54 +36,58 @@ class TaskImportanceTheme {
   static const Color _essentialOrange = Color(0xFFF08A32);
   static const Color _averageYellow = Color(0xFFE0B84A);
 
-  static String label(String? raw) {
+  // The words come in English by default and in French with [isFr]. This is a
+  // pure helper with no context, so it takes the language as a flag instead of
+  // a translation lookup; the French forms match the tasks_importance_* keys.
+
+  static String label(String? raw, {bool isFr = false}) {
     switch ((raw ?? '').toLowerCase()) {
       case 'crucial':
       case 'critical':
-        return 'CRUCIAL';
+        return isFr ? 'CRUCIALE' : 'CRUCIAL';
       case 'essential':
       case 'high':
-        return 'ESSENTIAL';
+        return isFr ? 'ESSENTIELLE' : 'ESSENTIAL';
       case 'average':
       case 'medium':
-        return 'AVERAGE';
+        return isFr ? 'MOYENNE' : 'AVERAGE';
       case 'low':
       default:
-        return 'LOW';
+        return isFr ? 'FAIBLE' : 'LOW';
     }
   }
 
-  static String dashboardLabel(String? raw) {
+  static String dashboardLabel(String? raw, {bool isFr = false}) {
     switch ((raw ?? '').toLowerCase()) {
       case 'crucial':
       case 'critical':
-        return 'CRITICAL';
+        return isFr ? 'CRITIQUE' : 'CRITICAL';
       case 'essential':
       case 'high':
-        return 'HIGH';
+        return isFr ? 'ÉLEVÉE' : 'HIGH';
       case 'average':
       case 'medium':
-        return 'MEDIUM';
+        return isFr ? 'MOYENNE' : 'MEDIUM';
       case 'low':
       default:
-        return 'LOW';
+        return isFr ? 'FAIBLE' : 'LOW';
     }
   }
 
-  static String detailLabel(String? raw) {
+  static String detailLabel(String? raw, {bool isFr = false}) {
     switch ((raw ?? '').toLowerCase()) {
       case 'crucial':
       case 'critical':
-        return 'Critical';
+        return isFr ? 'Critique' : 'Critical';
       case 'essential':
       case 'high':
-        return 'High';
+        return isFr ? 'Élevée' : 'High';
       case 'average':
       case 'medium':
-        return 'Average';
+        return isFr ? 'Moyenne' : 'Average';
       case 'low':
       default:
-        return 'Low';
+        return isFr ? 'Faible' : 'Low';
     }
   }
 

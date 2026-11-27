@@ -134,13 +134,6 @@ class WidgetGalleryScreen extends StatelessWidget {
                 ),
               ),
               _PreviewBox(
-                title: 'Focus',
-                child: FocusWidgetSquareView(
-                  language: language,
-                  durationMinutes: 25,
-                ),
-              ),
-              _PreviewBox(
                 title: 'Blackout',
                 child: BlackoutWidgetSquareView(
                   language: language,

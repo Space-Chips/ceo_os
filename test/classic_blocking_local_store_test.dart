@@ -52,32 +52,5 @@ void main() {
       expect(appBindings['app-a']?.nativePayload, 'payload-a');
       expect(appBindings['app-b']?.nativePayload, 'payload-b');
     });
-
-    test('prune does not cross-mutate app and website bindings', () async {
-      await store.saveAppBinding(
-        rowId: 'app-keep',
-        nativeIdentifier: 'com.example.keep',
-      );
-      await store.saveAppBinding(
-        rowId: 'app-drop',
-        nativeIdentifier: 'com.example.drop',
-      );
-      await store.saveWebsiteBinding(
-        rowId: 'site-keep',
-        nativeIdentifier: 'keep.com',
-      );
-      await store.saveWebsiteBinding(
-        rowId: 'site-drop',
-        nativeIdentifier: 'drop.com',
-      );
-
-      await store.prune(appIds: {'app-keep'}, websiteIds: {'site-keep'});
-
-      final appBindings = await store.loadAppBindings();
-      final websiteBindings = await store.loadWebsiteBindings();
-
-      expect(appBindings.keys, equals({'app-keep'}));
-      expect(websiteBindings.keys, equals({'site-keep'}));
-    });
   });
 }

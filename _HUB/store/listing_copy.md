@@ -1,9 +1,11 @@
 # Listing Copy — The WakeApp (App Store Connect)
 
-> Paste-ready store listing. Brand = **WakeApp**. App name field = **The WakeApp** (19 chars).
-> Positioning: a **customizable personal control center** — two pillars: **personalization + simplicity**.
-> Category: app of discipline / anti-screen-time / focus / app blocking. **NO "AI"/"IA" anywhere.**
-> Primary language EN-US, plus FR localization.
+> Paste-ready store listing, à jour du modèle à 3 plans (Gratuit / Pro / God, lot L13).
+> Brand = **WakeApp**. App name field = **The WakeApp** (19 chars).
+> Positionnement : Temps d'écran + Blackout en gratuit ; Pro et God débloquent le reste.
+> Catégorie : discipline / temps d'écran / focus / blocage d'apps. **Aucune mention de « AI » ou « IA ».**
+> Langue principale EN-US, plus localisation FR.
+> Les prix sont en euros (France). App Store Connect adapte les prix des autres pays.
 
 ---
 
@@ -12,30 +14,28 @@
 - **App name (EN-US):** `The WakeApp`  *(19 chars — limit 30)*
 - **App name (FR):** `The WakeApp`
 
-- **Subtitle (EN-US):** `Your focus control center` *(25 chars — limit 30)*
-- **Subtitle (FR):** `Votre centre de focus` *(21 chars — limit 30)*
+- **Subtitle (EN-US):** `Block apps. Build focus.` *(24 chars — limit 30)*
+- **Subtitle (FR):** `Moins d'écran, plus de focus` *(28 chars — limit 30)*
 
-Subtitle alternatives (pick one per locale):
-- EN: `Block apps. Build focus.` (24) · `Focus, your way` (15) · `Beat screen time, simply` (24)
-- FR: `Bloquez, focalisez-vous` (23) · `Le focus, à votre façon` (23) · `Moins d'écran, plus simple` (26)
+Décidé par Timo le 16/10/2026 : pas de « control center » dans la fiche (c'est l'accueil God seulement).
 
 ---
 
 ## 2. Category
 
-- **Primary: Productivity.** The app's core job is helping users get focused, block distractions, and run their day — squarely a productivity tool, and the most competitive-but-relevant category for the "focus/discipline/screen time" queries.
-- **Secondary: Health & Fitness.** Digital wellbeing / reducing screen time maps naturally to Health & Fitness (Apple groups "mindfulness" and wellbeing here), and it diversifies discovery away from the crowded Productivity charts.
-- **Alternative secondary: Lifestyle** — viable if you prefer a habits/routine framing over wellbeing. Recommendation: **Health & Fitness** for stronger intent match on screen-time reduction.
+- **Primary: Productivity.** The app's core job is helping users get focused, block distractions, and run their day.
+- **Secondary: Health & Fitness.** Digital wellbeing and reducing screen time fit here, and it diversifies discovery away from the crowded Productivity charts.
+- **Alternative secondary: Lifestyle** — viable if you prefer a habits/routine framing. Recommendation: **Health & Fitness**.
 
 ---
 
 ## 3. Promotional text (170 char max — editable without re-review)
 
 **EN-US:**
-> Build your own focus setup, then keep it simple. Block distracting apps, schedule pauses, and take back your screen time — your personal control center, your rules.
+> Block the apps and sites that pull you away, run Blackout sessions, and take back your screen time. Free to start.
 
 **FR:**
-> Composez votre routine focus, puis pilotez tout simplement. Bloquez les apps distrayantes, planifiez des pauses et reprenez le contrôle de votre temps d'écran.
+> Bloquez les apps et sites qui vous détournent, lancez des sessions Blackout et reprenez le contrôle de votre temps d'écran. Gratuit pour commencer.
 
 ---
 
@@ -43,61 +43,63 @@ Subtitle alternatives (pick one per locale):
 
 ### EN-US
 
-> **The WakeApp is your personal control center for focus and discipline.**
+> **WakeApp helps you take back your screen time.**
 >
-> Most focus apps box you into someone else's routine. The WakeApp does the opposite: you build the setup that fits your life, then run it without friction. Two ideas drive everything — make it yours, and keep it simple.
+> **Screen Time, complete on the free plan**
+> Block the apps and websites that pull you away, set limits and pauses, and follow your rank and win streak. Screen Time is complete on every plan.
 >
-> **Block what distracts you**
-> Choose the apps and websites that pull you away, and restrict them on your terms. Start a focus session and they're out of reach until you're done.
+> **Blackout**
+> A Blackout session blocks everything except the essential apps shown on screen. The free plan includes one Blackout session a day, up to 30 minutes. Pro and God remove that limit.
 >
-> **Focus sessions, your way**
-> - Focus Mode — a timed session that keeps distractions blocked
-> - Blackout Mode — a stricter session for deep work
-> - Classic Blocking — keep selected apps and sites restricted all day
+> **Pro — €5.99 per month or €1.99 per week**
+> Unlimited Blackout, how often and how long. Advanced stats on your Blackout sessions. Advanced themes.
 >
-> **Plan your day around real limits**
-> - Planned Pauses — schedule restriction windows automatically
-> - Daily Limits — cap time on the apps that eat your day
+> **God — €12.99 per month or €3.99 per week**
+> Everything in Pro, plus Notes, To-Do, Habits, Schedule, a Dashboard, and all home screen widgets. With God, your home screen changes: you pick your modules the first time you activate it, and Screen Time always stays there.
 >
-> **Built around you**
-> Customize your sessions, schedules, goals and habits into one control center — then keep the daily experience clean and simple.
+> **Free trial**
+> New subscribers can try God free for 14 days, once per Apple ID. Pro has no trial.
 >
-> **Private by design**
-> On iPhone, blocking uses Apple's official Screen Time (Family Controls) frameworks. The apps and websites you pick stay on your device — they're never uploaded or shared.
+> **Subscriptions**
+> Pro and God are auto-renewable subscriptions. Payment is charged to your Apple Account at confirmation of purchase. Each subscription renews automatically unless you cancel at least 24 hours before the end of the current period. Manage or cancel in your Apple Account settings. Switching from Pro to God takes effect immediately, and Apple calculates the prorated difference. Switching from God to Pro takes effect at the next renewal. The prices above are in euros for France; the App Store shows prices in your currency.
 >
-> **WakeApp Premium**
-> Unlock unlimited focus sessions, blocking rules, schedules and daily limits. Auto-renewable subscription billed through the App Store; cancel anytime in your Apple ID settings.
+> **Your data stays on your iPhone**
+> Blocking uses Apple's Screen Time framework (Family Controls). The apps and websites you choose, and your Screen Time data, stay on your device. They are never sent to our servers.
 >
-> Take back your screen time. Build your control center.
+> Terms of Use: https://the-wakeapp.com/terms/
+> Privacy Policy: https://the-wakeapp.com/privacy/
+>
+> Take back your screen time.
 
 ### FR
 
-> **The WakeApp est votre centre de contrôle personnel pour le focus et la discipline.**
+> **WakeApp vous aide à reprendre le contrôle de votre temps d'écran.**
 >
-> La plupart des apps de focus vous imposent leur routine. The WakeApp fait l'inverse : vous construisez la configuration qui colle à votre vie, puis vous la pilotez sans friction. Deux principes guident tout — qu'elle soit à vous, et qu'elle reste simple.
+> **Temps d'écran complet, dès le plan gratuit**
+> Bloquez les apps et sites qui vous détournent, définissez des limites et des pauses, et suivez votre rang et votre série de victoires. Le Temps d'écran est complet sur tous les plans.
 >
-> **Bloquez ce qui vous distrait**
-> Choisissez les apps et sites qui vous détournent et restreignez-les selon vos règles. Lancez une session de focus et ils deviennent inaccessibles jusqu'à la fin.
+> **Blackout**
+> Une session Blackout bloque tout, sauf les apps essentielles affichées à l'écran. Le plan gratuit inclut une session Blackout par jour, de 30 minutes au plus. Pro et God lèvent cette limite.
 >
-> **Des sessions de focus, à votre façon**
-> - Mode Focus — une session minutée qui garde les distractions bloquées
-> - Mode Blackout — une session plus stricte pour le travail profond
-> - Blocage Classique — gardez certaines apps et sites restreints toute la journée
+> **Pro : 5,99 € par mois ou 1,99 € par semaine**
+> Blackout illimité, en fréquence comme en durée. Stats avancées sur vos sessions Blackout. Thèmes avancés.
 >
-> **Planifiez votre journée avec de vraies limites**
-> - Pauses planifiées — programmez des fenêtres de restriction automatiques
-> - Limites quotidiennes — plafonnez le temps sur les apps qui dévorent vos journées
+> **God : 12,99 € par mois ou 3,99 € par semaine**
+> Tout Pro, plus Notes, To-Do, Habitudes, Planning, Tableau de bord et tous les widgets d'écran d'accueil. Avec God, votre accueil se transforme : vous choisissez vos modules dès la première activation, et le Temps d'écran y reste toujours présent.
 >
-> **Conçue autour de vous**
-> Personnalisez vos sessions, plannings, objectifs et habitudes dans un seul centre de contrôle — tout en gardant une expérience quotidienne claire et simple.
+> **Essai gratuit**
+> Les nouveaux abonnés peuvent essayer God gratuitement pendant 14 jours, une seule fois par Apple ID. Pro n'a pas d'essai.
 >
-> **Privée par conception**
-> Sur iPhone, le blocage utilise les frameworks officiels Screen Time (Family Controls) d'Apple. Les apps et sites que vous choisissez restent sur votre appareil — jamais envoyés ni partagés.
+> **Abonnements**
+> Pro et God sont des abonnements à renouvellement automatique. Le paiement est débité de votre compte Apple à la confirmation de l'achat. Chaque abonnement se renouvelle automatiquement, sauf annulation au moins 24 heures avant la fin de la période en cours. Gérez ou annulez dans les réglages de votre compte Apple. Passer de Pro à God prend effet immédiatement, et Apple calcule le prorata. Passer de God à Pro prend effet au renouvellement suivant. Les prix indiqués sont en euros pour la France ; l'App Store affiche les prix dans votre devise.
 >
-> **WakeApp Premium**
-> Débloquez sessions de focus, règles de blocage, plannings et limites quotidiennes illimités. Abonnement à renouvellement automatique facturé via l'App Store ; annulable à tout moment dans vos réglages Apple.
+> **Vos données restent sur votre iPhone**
+> Le blocage utilise le framework Temps d'écran d'Apple (Family Controls). Les apps et sites que vous choisissez, ainsi que vos données Temps d'écran, restent sur votre appareil. Ils ne sont jamais envoyés à nos serveurs.
 >
-> Reprenez le contrôle de votre temps d'écran. Construisez votre centre de contrôle.
+> Conditions d'utilisation : https://the-wakeapp.com/terms/
+> Politique de confidentialité : https://the-wakeapp.com/privacy/
+>
+> Reprenez le contrôle de votre temps d'écran.
 
 ---
 
@@ -117,25 +119,61 @@ discipline,temps decran,bloqueur,bloquer apps,distraction,concentration,producti
 
 Notes:
 - "focus" is already in the subtitle (EN/FR) → omitted from keywords to avoid waste.
-- Targets the brief's required queries: focus / discipline / screen time / blocking.
 
 ---
 
-## 6. URLs
+## 6. Abonnements (noms et descriptions à saisir dans App Store Connect)
 
-- **Support URL:** `https://the-wakeapp.com/support`
+Les noms suivent `docs/TIERS_STORE_RUNBOOK.md` (étapes 2.2, 3.3, 3.4). Les identifiants ne changent pas : `com.wakeapp.pro.*` désigne **God**, `com.wakeapp.tier.pro.*` désigne **Pro**.
+
+| Plan | Identifiant | Nom FR | Nom EN |
+|---|---|---|---|
+| God mensuel | `com.wakeapp.pro.monthly` | WakeApp God — Mensuel | WakeApp God — Monthly |
+| God hebdo | `com.wakeapp.pro.weekly` | WakeApp God — Hebdomadaire | WakeApp God — Weekly |
+| Pro mensuel | `com.wakeapp.tier.pro.monthly` | WakeApp Pro — Mensuel | WakeApp Pro — Monthly |
+| Pro hebdo | `com.wakeapp.tier.pro.weekly` | WakeApp Pro — Hebdomadaire | WakeApp Pro — Weekly |
+
+Descriptions courtes :
+- **Pro** (runbook 3.4) — FR : « Blackout illimité, stats avancées et thèmes avancés. Temps d'écran complet. » · EN : « Unlimited Blackout, advanced stats and advanced themes. Full Screen Time. »
+- **God** (proposition, absente du runbook) — FR : « Tout WakeApp : Blackout illimité, stats avancées, thèmes avancés, Notes, To-Do, Habitudes, Planning, Tableau de bord et widgets. » · EN : « All of WakeApp: unlimited Blackout, advanced stats, advanced themes, Notes, To-Do, Habits, Schedule, Dashboard and widgets. »
+
+⚠️ À vérifier dans App Store Connect : la longueur maximale de la description d'un abonnement. Si elle est dépassée, raccourcir la description God.
+
+---
+
+## 7. URLs
+
+- **Support URL:** `https://the-wakeapp.com/support/`
 - **Marketing URL:** `https://the-wakeapp.com`
-- **Privacy Policy URL:** `https://the-wakeapp.com/privacy`
-- **Account deletion URL** (referenced from policy / App Store): `https://the-wakeapp.com/account-deletion`
+- **Privacy Policy URL:** `https://the-wakeapp.com/privacy/`
+- **Terms of Use (EULA) URL:** `https://the-wakeapp.com/terms/`
+- **Account deletion URL** (référencée par la politique) : `https://the-wakeapp.com/account-deletion` — non vérifiée dans ce lot, à confirmer.
 
-⚠️ FOUNDER: confirm these paths exist and resolve before submission. App Store rejects unreachable Support/Privacy URLs.
+⚠️ Vérifier que ces pages répondent avant soumission. App Store rejette les URL de support et de confidentialité inaccessibles.
 
 ---
 
-## 7. Other ASC text fields
+## 8. Nouveautés (version 1.3.0)
 
-- **Copyright:** `2026 The CEO Company` (⚠️ confirm legal entity — policy drafts cite both "The CEO Company" and "Indy François, entreprise individuelle"; pick one and make it consistent across app, ToS, privacy)
-- **Version "What's New" (1.0):**
-  - EN: `First release of The WakeApp — your customizable focus control center. Block distracting apps, run focus sessions, schedule pauses, set daily limits.`
-  - FR: `Première version de The WakeApp — votre centre de contrôle focus personnalisable. Bloquez les apps distrayantes, lancez des sessions, planifiez des pauses, définissez des limites.`
+- **EN:**
+  > Three plans now: Free, Pro and God.
+  > • Free: full Screen Time, and one Blackout session a day of up to 30 minutes.
+  > • Pro: unlimited Blackout, advanced stats and advanced themes.
+  > • God: everything in Pro, plus Notes, To-Do, Habits, Schedule, Dashboard and all home screen widgets. Your home screen shows the modules you choose.
+  > The first steps now focus on Screen Time and Blackout.
+
+- **FR:**
+  > Trois plans désormais : Gratuit, Pro et God.
+  > • Gratuit : Temps d'écran complet, et une session Blackout par jour, de 30 minutes au plus.
+  > • Pro : Blackout illimité, stats avancées et thèmes avancés.
+  > • God : tout Pro, plus Notes, To-Do, Habitudes, Planning, Tableau de bord et tous les widgets. L'accueil affiche les modules que vous choisissez.
+  > Les premiers pas portent désormais sur le Temps d'écran et Blackout.
+
+Version 1.3.0 (build 25) d'après `pubspec.yaml`. À vérifier au moment de la soumission.
+
+---
+
+## 9. Other ASC text fields
+
+- **Copyright:** `2026 The CEO Company` (décidé par Timo le 16/10/2026). Les textes légaux du site gardent « Indy François, entreprise individuelle » comme responsable du traitement (personne juridique réelle).
 - **Age rating:** likely 4+ (no objectionable content). Confirm in the rating questionnaire.

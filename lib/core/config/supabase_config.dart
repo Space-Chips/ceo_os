@@ -21,10 +21,27 @@ class SupabaseConfig {
   static String get anonKey =>
       _envAnonKey.isNotEmpty ? _envAnonKey : _debugAnonKey;
 
-  static String get googleWebClientId =>
-      const String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
-  static String get googleIosClientId =>
-      const String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
+  // Google OAuth client IDs are PUBLIC identifiers (the iOS one is also written
+  // in plaintext in Info.plist by design). Hardcoding them as fallbacks — like
+  // the Supabase URL/anon key above — keeps Google Sign-In working in Xcode
+  // Archive builds, where custom --dart-define flags are not applied. The only
+  // secret (the Web client secret) lives solely in the Supabase dashboard.
+  static const String _defaultGoogleWebClientId =
+      '1028406695955-ugqkvocfm6s592588h47tdla6rbatcrr.apps.googleusercontent.com';
+  static const String _defaultGoogleIosClientId =
+      '1028406695955-25g0b6cpau66a5oirtcfqirhusehco61.apps.googleusercontent.com';
+
+  static const String _envGoogleWebClientId =
+      String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+  static const String _envGoogleIosClientId =
+      String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
+
+  static String get googleWebClientId => _envGoogleWebClientId.isNotEmpty
+      ? _envGoogleWebClientId
+      : _defaultGoogleWebClientId;
+  static String get googleIosClientId => _envGoogleIosClientId.isNotEmpty
+      ? _envGoogleIosClientId
+      : _defaultGoogleIosClientId;
   static String get googleAndroidClientId =>
       const String.fromEnvironment('GOOGLE_ANDROID_CLIENT_ID');
 

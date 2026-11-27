@@ -1,14 +1,28 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../models/premium_models.dart';
+import '../access/access_config.dart';
+import '../access/access_repository.dart';
+import '../access/blackout_policy.dart';
+import '../access/entitlement_controller.dart';
+import '../access/paid_feature.dart';
+import '../app_events.dart';
+import '../notifications/notification_center.dart';
+import '../notifications/sources/activation_notifications.dart';
+import '../notifications/sources/blocking_notifications.dart';
+import '../notifications/sources/progression_notifications.dart';
 import '../repositories/ceo_mode_repository.dart';
-import '../repositories/premium_repository.dart';
-import '../services/focus_service.dart';
+import '../repositories/feature_repository.dart';
+import '../repositories/user_repository.dart';
+import '../repositories/win_streak_repository.dart';
+import '../services/offline_cache.dart';
+import '../services/app_review_service.dart';
+import '../services/screen_time_service.dart';
 import '../services/live_activity_service.dart';
 import '../services/stats_engine.dart';
-import '../../features/ceo_mode/blackout_preparation/blackout_preparation_models.dart';
+import '../../features/ceo_mode/blackout_briefing_status.dart';
 import 'package:flutter/widgets.dart';
 
 enum CeoModeState { idle, active, exitPending }
@@ -16,17 +30,69 @@ enum CeoModeState { idle, active, exitPending }
 class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
   CeoModeProvider({
     CeoModeRepository? ceoModeRepository,
-    FocusService? focusService,
-    PremiumRepository? premiumRepository,
+    ScreenTimeService? screenTimeService,
+    required EntitlementController entitlements,
+    AccessRepository? accessRepository,
+    WinStreakRepository? winStreakRepository,
+    BlackoutPolicy? policy,
   }) : _ceoModeRepository = ceoModeRepository ?? CeoModeRepository(),
-       _focusService = focusService ?? FocusService(),
-       _premiumRepository = premiumRepository ?? PremiumRepository() {
+       _screenTimeService = screenTimeService ?? ScreenTimeService(),
+       _entitlements = entitlements,
+       _access = accessRepository ?? AccessRepository(),
+       _policy = policy ?? BlackoutPolicy(),
+       _winStreakRepository = winStreakRepository ?? WinStreakRepository() {
+    _registerNotificationSources();
+    // The allowance follows the plan: a purchase, a restore or a downgrade
+    // changes what the screen must show without anyone reopening it.
+    _entitlements.addListener(notifyListeners);
     Future.microtask(initialize);
   }
 
+  /// All three sources this provider owns pull their data on every notification
+  /// sync rather than pushing a snapshot, so starting or ending a session
+  /// self-corrects the schedule without any explicit cancel.
+  ///
+  /// Blackout drives all of them: it is what ends a session, what validates a
+  /// streak day, and what retires the activation sequence — which is why they
+  /// live here rather than in providers of their own.
+  void _registerNotificationSources() {
+    NotificationCenter.instance.registerSource(
+      BlockingNotificationSource.sourceId,
+      BlockingNotificationSource(
+        blackoutEndAt: () => _sessionEndAt,
+        blackoutStartAt: () => _sessionStartAt,
+        restPeriods: () => FeatureRepository().getRestPeriods(),
+        translator: NotificationCenter.instance.translate,
+      ).call,
+    );
+
+    NotificationCenter.instance.registerSource(
+      ProgressionNotificationSource.sourceId,
+      ProgressionNotificationSource(
+        winStreak: _winStreakRepository.getSnapshot,
+        translator: NotificationCenter.instance.translate,
+      ).call,
+    );
+
+    // Also driven by Blackout, and by the same fact: a first completed session
+    // is what ends this sequence, exactly as it is what starts a streak.
+    NotificationCenter.instance.registerSource(
+      ActivationNotificationSource.sourceId,
+      ActivationNotificationSource(
+        accountCreatedAt: _userRepository.accountCreatedAt,
+        winStreak: _winStreakRepository.getSnapshot,
+        translator: NotificationCenter.instance.translate,
+      ).call,
+    );
+  }
+
   final CeoModeRepository _ceoModeRepository;
-  final FocusService _focusService;
-  final PremiumRepository _premiumRepository;
+  final ScreenTimeService _screenTimeService;
+  final EntitlementController _entitlements;
+  final AccessRepository _access;
+  final BlackoutPolicy _policy;
+  final WinStreakRepository _winStreakRepository;
+  final UserRepository _userRepository = UserRepository();
   final StatsEngine _statsEngine = StatsEngine();
 
   static const List<String> approvedApps = [];
@@ -54,8 +120,15 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _sessionEndAt;
   DateTime? _exitReadyAt;
   String? _sessionId;
-  PremiumCheckResult? _lastPremiumCheck;
   String? _lastStartIssue;
+
+  // What the free plan has left today. Read from the server when the Blackout
+  // screen opens and again at every start; kept here so the screen can show it
+  // without asking. Null count: not read yet, or not readable.
+  AccessConfig _config = const AccessConfig();
+  int? _startedToday;
+  BlackoutDay? _countedDay;
+  Timer? _dayRollover;
   BlackoutPreparationStatus _preparationStatus =
       BlackoutPreparationStatus.notSeen;
 
@@ -66,11 +139,39 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
   FocusProtectionStatus get protectionStatus => _protectionStatus;
   bool get isSessionActive => _state != CeoModeState.idle;
   bool get isExitPending => _state == CeoModeState.exitPending;
-  int get selectedDurationMinutes => _selectedDurationMinutes;
-  PremiumCheckResult? get lastPremiumCheck => _lastPremiumCheck;
+
+  /// The duration the screen shows and the next session will use: the one the
+  /// user picked, brought back to what the plan allows. The pick itself is kept
+  /// as it was, so a Pro who drops to free and comes back finds it again.
+  int get selectedDurationMinutes => isSessionActive
+      ? _selectedDurationMinutes
+      : allowance.clampMinutes(_selectedDurationMinutes);
+
+  /// Why the last [startSession] returned false: `permissions` (Android: the
+  /// Accessibility service is not connected, the screen opens the explanation),
+  /// `permissions_denied` (iOS), `unsupported`, `activation_failed`, or one of the
+  /// refusals of the plan: `daily_limit` and `too_long` (both lead to the
+  /// paywall), `quota_unavailable` (the day's count could not be read: an
+  /// error, never a paywall).
   String? get lastStartIssue => _lastStartIssue;
-  BlackoutPreparationStatus get preparationStatus => _preparationStatus;
-  bool get shouldShowPreparationFlowBeforeBlackout =>
+
+  /// What the plan allows right now. Before the day's count is known it assumes
+  /// none was started, which only decides what the screen shows: the start
+  /// itself is checked again against fresh reads.
+  BlackoutAllowance get allowance => _policy.evaluate(
+    tier: _entitlements.tier,
+    sessionsStartedToday: _startedTodayIfCurrent ?? 0,
+    config: _config,
+  );
+
+  bool get _isUnlimited => _entitlements.can(PaidFeature.blackoutUnlimited);
+
+  /// The count read earlier, unless midnight has passed since.
+  int? get _startedTodayIfCurrent =>
+      _countedDay == _policy.today ? _startedToday : null;
+
+  /// Said once, before the first session, and never again.
+  bool get shouldShowBlackoutBriefing =>
       _preparationStatus == BlackoutPreparationStatus.notSeen;
 
   int get sessionRemainingSeconds {
@@ -104,7 +205,18 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     _initialized = true;
     WidgetsBinding.instance.addObserver(this);
 
-    await _restoreFromPrefs();
+    // From the preferences already in memory when they are (L39): the duration
+    // and a running session are then restored before the first frame of the
+    // screen that asked, not one frame after it.
+    await _restoreFromPrefs(
+      OfflineCache.memory ?? await SharedPreferences.getInstance(),
+    );
+    if (_state == CeoModeState.idle) {
+      // Nothing to restore: any Live Activity still on the Lock Screen belongs
+      // to a session that ended while the app was not running, and only this
+      // process can dismiss it.
+      unawaited(LiveActivityService.instance.endOrphans());
+    }
     await _refreshProtectionStatus();
     _ensureTicker();
     notifyListeners();
@@ -118,8 +230,68 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// A duration asked for from outside the app (the home-screen widget), brought
+  /// back to what the plan allows. Returns the one that was applied.
+  Future<int> applyRequestedDuration(int minutes) async {
+    if (!_entitlements.isResolved) await _entitlements.refresh();
+    final applied = allowance.clampMinutes(minutes);
+    setDuration(applied);
+    return applied;
+  }
+
+  /// Reads what the free plan has left today, for the screen to show before the
+  /// user tries. Never throws: when the count cannot be read the screen keeps
+  /// what it knew, and [startSession] does not rely on it.
+  Future<void> refreshAllowance() async {
+    if (!_entitlements.isResolved) await _entitlements.refresh();
+    if (_isUnlimited) return;
+    try {
+      await _readQuota();
+    } on BlackoutCountUnavailable {
+      // Shown as-is; the start is checked again.
+    }
+    notifyListeners();
+  }
+
+  Future<void> _readQuota() async {
+    _config = await _access.fetchConfig();
+    final day = _policy.today;
+    final starts = await _ceoModeRepository.sessionStartsSince(day.start);
+    _startedToday = _policy.countStartedToday(starts);
+    _countedDay = day;
+    _scheduleDayRollover(day);
+  }
+
+  /// When the day ends the session used today is available again: tell the
+  /// screen, which would otherwise keep announcing "tomorrow" until reopened.
+  void _scheduleDayRollover(BlackoutDay day) {
+    _dayRollover?.cancel();
+    _dayRollover = Timer(day.end.difference(_policy.now), () {
+      notifyListeners();
+      unawaited(refreshAllowance());
+    });
+  }
+
+  /// The check that counts, made on fresh reads because what the screen shows
+  /// may be hours old. Null when the start is allowed, otherwise the issue.
+  Future<String?> _quotaIssueFor(int minutes) async {
+    if (!_entitlements.isResolved) await _entitlements.refresh();
+    if (_isUnlimited) return null;
+    try {
+      await _readQuota();
+    } on BlackoutCountUnavailable {
+      return 'quota_unavailable';
+    }
+    final verdict = allowance;
+    if (!verdict.canStartNow) return 'daily_limit';
+    if (!verdict.allowsDuration(minutes)) return 'too_long';
+    return null;
+  }
+
+  /// iOS only: the Family Controls prompt. On Android the explanation screen
+  /// stands in for it, and this is never called there.
   Future<bool> requestPermissions() async {
-    await _focusService.requestPermissions();
+    await _screenTimeService.requestPermissions();
     await _refreshProtectionStatus();
     notifyListeners();
     return _isAuthorized;
@@ -130,12 +302,18 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> persistPreparationOutcome(
-    BlackoutPreparationFlowOutcome outcome,
-  ) async {
-    final next = outcome == BlackoutPreparationFlowOutcome.completed
-        ? BlackoutPreparationStatus.completed
-        : BlackoutPreparationStatus.skipped;
+  /// Puts the briefing back to unheard, so the narrator says its piece — and
+  /// its goodbye — again on the next session. Only ever called by the profile's
+  /// "replay the guide" action.
+  Future<void> resetBriefing() async {
+    _preparationStatus = BlackoutPreparationStatus.notSeen;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefsPreparationStatus);
+    notifyListeners();
+  }
+
+  Future<void> markBriefingSeen() async {
+    const next = BlackoutPreparationStatus.completed;
     if (_preparationStatus == next) return;
     _preparationStatus = next;
     final prefs = await SharedPreferences.getInstance();
@@ -143,12 +321,9 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<AndroidProtectionStep> getNextAndroidProtectionStep() {
-    return _focusService.getNextAndroidProtectionStep();
-  }
-
+  /// iOS only: Android opens Accessibility through the explanation screen.
   Future<bool> openSystemSettings() async {
-    return _focusService.openSystemSettings();
+    return _screenTimeService.openSystemSettings();
   }
 
   Future<bool> startSession() async {
@@ -159,16 +334,19 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     try {
-      final premiumCheck = await _premiumRepository.canStartCeoSession(
-        _selectedDurationMinutes,
-      );
-      _lastPremiumCheck = premiumCheck;
-      if (!premiumCheck.allowed) {
+      final minutes = selectedDurationMinutes;
+      final quotaIssue = await _quotaIssueFor(minutes);
+      if (quotaIssue != null) {
+        _lastStartIssue = quotaIssue;
         return false;
       }
+      _selectedDurationMinutes = minutes;
 
       await _refreshProtectionStatus();
-      if (!_isAuthorized) {
+      // iOS asks for Family Controls here. Android never opens Settings from
+      // this path: the explanation screen comes first, and the Blackout screen
+      // sends the user there when this start is refused.
+      if (!_isAuthorized && !_isAndroid) {
         await requestPermissions();
       }
       if (!_isAuthorized) {
@@ -181,26 +359,38 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       final now = DateTime.now();
+      final endsAt = now.add(Duration(minutes: _selectedDurationMinutes));
       _sessionStartAt = now;
-      _sessionEndAt = now.add(Duration(minutes: _selectedDurationMinutes));
+      _sessionEndAt = endsAt;
       _exitReadyAt = null;
       _state = CeoModeState.active;
 
-      final shieldingApplied = await _activateShielding();
+      final shieldingApplied = await _activateShielding(endsAt);
       if (!shieldingApplied) {
-        _lastStartIssue = 'activation_failed';
-        _state = CeoModeState.idle;
-        _sessionStartAt = null;
-        _sessionEndAt = null;
-        _exitReadyAt = null;
+        // Android refuses the shield while the service is down. Re-reading the
+        // state tells that apart from any other failure, so the screen can
+        // offer the explanation instead of a generic error.
+        await _refreshProtectionStatus();
+        _failStart(_isAuthorized ? 'activation_failed' : 'permissions');
         return false;
       }
 
+      final metered = !_isUnlimited;
       _sessionId = await _ceoModeRepository.createSession(
         startTime: now,
         durationMinutes: _selectedDurationMinutes,
         approvedAppsCount: approvedApps.length,
       );
+      if (metered) {
+        if (_sessionId == null) {
+          // A free session that leaves no trace would be given again by the
+          // next count: no record, no session.
+          await _screenTimeService.stopShield();
+          _failStart('quota_unavailable');
+          return false;
+        }
+        _startedToday = (_startedTodayIfCurrent ?? 0) + 1;
+      }
       unawaited(
         _statsEngine.recordCeoSessionStarted(
           plannedDurationMinutes: _selectedDurationMinutes,
@@ -211,8 +401,7 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
       _ensureTicker();
       unawaited(
         LiveActivityService.instance.start(
-          session: LiveActivitySession.blackout,
-          title: 'Blackout',
+          title: 'Blackout Mode',
           startAt: now,
           endAt: _sessionEndAt!,
         ),
@@ -222,6 +411,15 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
       _busy = false;
       notifyListeners();
     }
+  }
+
+  void _failStart(String issue) {
+    _lastStartIssue = issue;
+    _state = CeoModeState.idle;
+    _sessionStartAt = null;
+    _sessionEndAt = null;
+    _exitReadyAt = null;
+    _sessionId = null;
   }
 
   void requestExit() {
@@ -248,14 +446,17 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
-  Future<bool> _activateShielding() async {
-    return _focusService.startCeoShield();
+  Future<bool> _activateShielding(DateTime endsAt) async {
+    return _screenTimeService.startCeoShield(endsAt: endsAt);
   }
 
   Future<void> _refreshProtectionStatus() async {
-    _protectionStatus = await _focusService.getProtectionStatus();
+    _protectionStatus = await _screenTimeService.getProtectionStatus();
     _isAuthorized = _protectionStatus.isAuthorized;
   }
+
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   void _ensureTicker() {
     _ticker?.cancel();
@@ -278,6 +479,18 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Folds the session that just ended into the win streak.
+  ///
+  /// The streak is rebuilt from history rather than incremented, so this is
+  /// safe to call twice for the same session — which matters, because a session
+  /// can be closed either by the ticker or by session restore.
+  Future<void> _recordStreakDay() async {
+    await _winStreakRepository.getOrRepair();
+    // The first completed session is what unlocks Bronze and what ticks the
+    // last line of the first-run guide. Announced here so neither has to poll.
+    reportAppDataChange();
+  }
+
   Future<void> _endSession({required bool completed}) async {
     if (_ending) return;
     _ending = true;
@@ -285,13 +498,20 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     final sessionId = _sessionId;
 
     try {
-      await _focusService.stopShield();
+      await _screenTimeService.stopShield();
 
       if (sessionId != null) {
         await _ceoModeRepository.endSession(
           sessionId: sessionId,
           endTime: endedAt,
+          completed: completed,
         );
+      }
+      if (completed) {
+        await _recordStreakDay();
+        // No permission request here any more. Opening the Blackout screen
+        // always precedes finishing a session, so this could only ever run
+        // second — and requestPermissionsOnce would already have answered.
       }
       final startedAt = _sessionStartAt;
       if (startedAt != null) {
@@ -304,6 +524,11 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
             _statsEngine.recordCeoSessionCompleted(durationMinutes: elapsed),
           );
           unawaited(_statsEngine.recordProductiveTime(minutes: elapsed));
+          // A session carried to its end is the best thing this app asks of
+          // anyone, so it is where the one rating prompt we get is spent.
+          // Completed sessions only: a session the user walked out of is the
+          // worst possible moment to ask what they think.
+          unawaited(AppReviewService.maybeAskAfterCompletedBlackout());
         } else {
           unawaited(
             _statsEngine.recordCeoSessionBroken(elapsedMinutes: elapsed),
@@ -317,9 +542,7 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
       _exitReadyAt = null;
       _sessionId = null;
       _ticker?.cancel();
-      unawaited(
-        LiveActivityService.instance.end(LiveActivitySession.blackout),
-      );
+      unawaited(LiveActivityService.instance.end());
       _ticker = null;
       await _clearPersistedState();
     } finally {
@@ -328,8 +551,7 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _restoreFromPrefs() async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> _restoreFromPrefs(SharedPreferences prefs) async {
     _selectedDurationMinutes =
         prefs.getInt(_prefsSelectedDuration) ?? _defaultDurationMinutes;
     _preparationStatus = BlackoutPreparationStatus.fromStorage(
@@ -364,10 +586,14 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     final now = DateTime.now();
     if (!restoredEnd.isAfter(now)) {
       if (sessionId != null) {
+        // The app was killed mid-session and the planned end has since passed.
+        // Nothing recorded an early exit, so the session ran its course.
         await _ceoModeRepository.endSession(
           sessionId: sessionId,
           endTime: restoredEnd,
+          completed: true,
         );
+        await _recordStreakDay();
       }
       await _clearPersistedState();
       return;
@@ -385,8 +611,7 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     _sessionId = sessionId;
     unawaited(
       LiveActivityService.instance.start(
-        session: LiveActivitySession.blackout,
-        title: 'Blackout',
+        title: 'Blackout Mode',
         startAt: restoredStart,
         endAt: restoredEnd,
       ),
@@ -427,6 +652,12 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       await prefs.remove(_prefsExitReadyAtMs);
     }
+
+    // Every session mutation lands here, so this is the one place both of this
+    // provider's sources need rebuilding: the blackout reminders, and the streak
+    // reminder that a completed session has just made moot.
+    // Fire-and-forget: nothing waits on it.
+    unawaited(NotificationCenter.instance.sync());
   }
 
   Future<void> _clearPersistedState() async {
@@ -481,6 +712,8 @@ class CeoModeProvider extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _entitlements.removeListener(notifyListeners);
+    _dayRollover?.cancel();
     _ticker?.cancel();
     super.dispose();
   }

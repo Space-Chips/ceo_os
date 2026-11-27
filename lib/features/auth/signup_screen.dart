@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:go_router/go_router.dart';
@@ -9,8 +10,11 @@ import '../../core/providers/language_provider.dart';
 import '../../core/providers/theme_provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
+import '../control_center_setup/control_center_setup_store.dart';
 import 'apple_sign_in_button.dart';
+import 'google_sign_in_button.dart';
 import 'auth_support.dart';
+import 'pending_signup_store.dart';
 import '../../components/glass_card.dart';
 import '../../components/glass_input_field.dart';
 import '../../components/liquid_button.dart';
@@ -36,13 +40,6 @@ class _SignupScreenState extends State<SignupScreen> {
   static const List<(String code, String nativeLabel)> _languages = [
     ('en', 'English'),
     ('fr', 'Français'),
-    ('zh', '中文'),
-    ('hi', 'हिन्दी'),
-    ('es', 'Español'),
-    ('ar', 'العربية'),
-    ('id', 'Bahasa Indonesia'),
-    ('ru', 'Русский'),
-    ('pt', 'Português'),
   ];
 
   String _languageDisplayLabel(String code) {
@@ -100,8 +97,27 @@ class _SignupScreenState extends State<SignupScreen> {
     if (extra is OnboardingSetupData) {
       _setupData = extra;
       context.read<ThemeProvider>().setPendingOnboardingSetup(extra);
+    } else if (extra is String && extra.trim().isNotEmpty) {
+      // Name already captured in the welcome-intro conversation — prefill
+      // instead of asking again.
+      _nameCtrl.text = extra.trim();
     }
     _didHydrateSetup = true;
+    unawaited(_prefillNameFromOnboarding());
+  }
+
+  /// The first name typed at the very start of the onboarding: the account is
+  /// the end of that same conversation, so it is not asked a second time.
+  Future<void> _prefillNameFromOnboarding() async {
+    if (_nameCtrl.text.trim().isNotEmpty) return;
+    try {
+      final store = await ControlCenterSetupStore.create();
+      final name = (await store.loadChoices()).name.trim();
+      if (!mounted || name.isEmpty || _nameCtrl.text.trim().isNotEmpty) return;
+      _nameCtrl.text = name;
+    } catch (_) {
+      // No name on record: the field simply stays empty.
+    }
   }
 
   Future<void> _showError(dynamic error) async {
@@ -254,6 +270,22 @@ class _SignupScreenState extends State<SignupScreen> {
         _passCtrl.text.isEmpty) {
       return;
     }
+
+    // The confirmation field was on screen but never read, so a typo in either
+    // box created an account with a password the user did not think they had
+    // chosen — and left them locked out of it. Compared raw: trimming here
+    // would accept a password that no longer matches what gets sent.
+    if (_passCtrl.text != _confirmPassCtrl.text) {
+      final language = context.read<LanguageProvider>();
+      await showAuthDialog(
+        context,
+        title: language.t('auth_password_mismatch_title'),
+        message: language.t('auth_password_mismatch_message'),
+      );
+      return;
+    }
+
+    if (!mounted) return;
     // Age gate must pass before we create any account (shown once per device).
     if (!await _ensureAgeVerified()) return;
     if (!mounted) return;
@@ -277,7 +309,12 @@ class _SignupScreenState extends State<SignupScreen> {
       // email. When confirmation is NOT required, the AuthState listener
       // will route the app forward on its own.
       if (result.requiresEmailConfirmation) {
-        context.go('/signup-email-sent', extra: email);
+        // Written before we navigate, not on the next screen: between here and
+        // there the user may already be in their mail app, and an app death at
+        // that moment must not lose the address the code was sent to.
+        await PendingSignupStore.remember(email);
+        if (!mounted) return;
+        context.go('/signup-code', extra: email);
       }
       // Otherwise the AuthState listener + router redirect will route the
       // user forward (no email confirmation needed = session live already).
@@ -437,40 +474,20 @@ class _SignupScreenState extends State<SignupScreen> {
 
                     const SizedBox(height: 18),
                     // Sign in with Apple — Apple Guideline 4.8 requires this
-                    // to be offered when a third-party login is offered.
-                    //
-                    // The age gate must also intercept this OAuth path. We do
-                    // it without touching the Apple flow itself: while the
-                    // gate is unverified we overlay an absorbing tap target
-                    // that runs `_ensureAgeVerified()`; once it clears we
-                    // rebuild and let the real button handle the tap.
-                    _AgeGatedAppleButton(ensureAgeVerified: _ensureAgeVerified),
+                    // to be offered when a third-party login is offered. Both
+                    // providers run the age gate first via beforeSignIn, so a
+                    // single tap chains gate → sign-in.
+                    AppleSignInButton(beforeSignIn: _ensureAgeVerified),
+                    const SizedBox(height: 12),
+                    GoogleSignInButton(beforeSignIn: _ensureAgeVerified),
                     const SizedBox(height: 24),
 
-                    // Footer
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          language.t('auth_already_registered'),
-                          style: AppTypography.footnote.copyWith(
-                            fontSize: 12,
-                            color: AppColors.tertiaryLabel,
-                          ),
-                        ),
-                        GestureDetector(
-                          onTap: () => context.go('/login'),
-                          child: Text(
-                            language.t('auth_sign_in'),
-                            style: AppTypography.footnote.copyWith(
-                              fontSize: 12,
-                              color: AppColors.primaryOrange,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                    // And no way over to sign-in from here. This screen is the
+                    // last step of onboarding: the user has already built their
+                    // control centre, and it is waiting to be attached to the
+                    // account they are about to create. The way to an existing
+                    // account is the link carried on every onboarding screen,
+                    // which knows to throw that draft away first.
                   ],
                 ),
               ),
@@ -493,59 +510,3 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 }
 
-/// Wraps [AppleSignInButton] so the age gate is enforced before the Apple
-/// OAuth flow starts, without modifying the Apple flow itself.
-///
-/// While the gate is not yet cleared we render the Apple button behind a
-/// transparent absorbing overlay: a tap runs [ensureAgeVerified] and, if it
-/// passes, immediately triggers the real Apple sign-in via the button's
-/// success-agnostic re-tap (we simply rebuild and let the user tap again, or
-/// — for a one-tap feel — drop the overlay so the next press goes through).
-class _AgeGatedAppleButton extends StatefulWidget {
-  final Future<bool> Function() ensureAgeVerified;
-
-  const _AgeGatedAppleButton({required this.ensureAgeVerified});
-
-  @override
-  State<_AgeGatedAppleButton> createState() => _AgeGatedAppleButtonState();
-}
-
-class _AgeGatedAppleButtonState extends State<_AgeGatedAppleButton> {
-  bool _verified = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _hydrateVerified();
-  }
-
-  Future<void> _hydrateVerified() async {
-    final verified = await context.read<AuthProvider>().isAgeVerified();
-    if (!mounted) return;
-    if (verified != _verified) setState(() => _verified = verified);
-  }
-
-  Future<void> _onGateTap() async {
-    final passed = await widget.ensureAgeVerified();
-    if (!mounted) return;
-    if (passed) setState(() => _verified = true);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // Once the gate is cleared the real button owns its taps. Until then we
-    // overlay an absorbing layer that runs the gate first.
-    if (_verified) return const AppleSignInButton();
-    return Stack(
-      children: [
-        const IgnorePointer(child: AppleSignInButton()),
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _onGateTap,
-          ),
-        ),
-      ],
-    );
-  }
-}

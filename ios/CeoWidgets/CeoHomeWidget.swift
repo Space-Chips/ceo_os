@@ -7,7 +7,6 @@ private let appGroupId = "group.com.wakeapp.ceoos"
 private let keyEnabledTodo = "ceo_widget_enabled_todo"
 private let keyEnabledDashboard = "ceo_widget_enabled_dashboard"
 private let keyEnabledHabitsToday = "ceo_widget_enabled_habits_today"
-private let keyEnabledFocus = "ceo_widget_enabled_focus"
 private let keyEnabledBlackout = "ceo_widget_enabled_blackout"
 
 // Data keys (written by the app into the App Group UserDefaults).
@@ -23,8 +22,6 @@ private let keyDashboardHabitsTotal = "ceo_widget_data_dashboard_habits_total" /
 private let keyDashboardEventsCount = "ceo_widget_data_dashboard_events" // Int
 private let keyDashboardProgress = "ceo_widget_data_dashboard_progress" // Int 0-100
 private let keyDashboardMessage = "ceo_widget_data_dashboard_message" // String
-private let keyFocusDurationMinutes = "ceo_widget_focus_duration" // Int
-private let keyFocusIsOn = "ceo_widget_focus_is_on" // Bool
 private let keyBlackoutDurationMinutes = "ceo_widget_blackout_duration" // Int
 private let keyBlackoutIsOn = "ceo_widget_blackout_is_on" // Bool
 private let keyBlackoutUntil = "ceo_widget_blackout_until" // String (HH:mm) or ISO
@@ -39,7 +36,6 @@ enum CeoWidgetResolvedMode {
   case dashboard
   case habits
   case habitsTable
-  case focus
   case blackout
 }
 
@@ -485,21 +481,6 @@ private struct TodoSmallNativeView: View {
   }
 }
 
-private struct FocusSmallNativeView: View {
-  let isOn: Bool
-
-  var body: some View {
-    WidgetBackground(padding: WidgetLayout.paddingSmall) {
-      VStack(alignment: .leading, spacing: WidgetLayout.gapL) {
-        Text("Focus")
-          .widgetText(26, .heavy, color: WidgetPalette.textPrimary, minScale: 0.8)
-        Text(isOn ? "ON" : "OFF")
-          .widgetText(36, .black, color: isOn ? WidgetPalette.textPrimary : WidgetPalette.textSecondary, minScale: 0.75)
-      }
-    }
-  }
-}
-
 private struct BlackoutSmallNativeView: View {
   let isOn: Bool
   let durationMinutes: Int
@@ -560,20 +541,6 @@ struct CeoHabitsWidget: Widget {
     }
     .configurationDisplayName("WakeApp — Habits Today")
     .description("Your habits for today.")
-    .supportedFamilies([.systemSmall])
-  }
-}
-
-@available(iOSApplicationExtension 16.0, *)
-struct CeoFocusWidget: Widget {
-  let kind: String = "com.wakeapp.ceoos.widget.focus"
-
-  var body: some WidgetConfiguration {
-    StaticConfiguration(kind: kind, provider: CeoFixedProvider(mode: .focus)) { entry in
-      CeoFixedWidgetView(entry: entry)
-    }
-    .configurationDisplayName("WakeApp — Focus")
-    .description("Start a Focus session quickly.")
     .supportedFamilies([.systemSmall])
   }
 }
@@ -647,8 +614,6 @@ struct CeoFixedProvider: TimelineProvider {
       return defaults.object(forKey: keyEnabledHabitsToday) as? Bool ?? false
     case .habitsTable:
       return defaults.object(forKey: keyEnabledHabitsToday) as? Bool ?? false
-    case .focus:
-      return defaults.object(forKey: keyEnabledFocus) as? Bool ?? false
     case .blackout:
       return defaults.object(forKey: keyEnabledBlackout) as? Bool ?? false
     }
@@ -727,10 +692,6 @@ struct CeoFixedWidgetView: View {
         remaining: max(0, defaults.integer(forKey: keyTodoRemaining)),
         items: (defaults.array(forKey: keyTodoItems) as? [String]) ?? [],
       )
-    case .focus:
-      FocusSmallNativeView(
-        isOn: defaults.object(forKey: keyFocusIsOn) as? Bool ?? false,
-      )
     case .blackout:
       BlackoutSmallNativeView(
         isOn: defaults.object(forKey: keyBlackoutIsOn) as? Bool ?? false,
@@ -763,7 +724,6 @@ struct CeoFixedWidgetView: View {
     case .habits: return "ceoos:///habits"
     case .habitsTable: return "ceoos:///habits"
     case .dashboard: return "ceoos:///home"
-    case .focus: return "ceoos:///focus?start=1&duration=25"
     case .blackout: return "ceoos:///ceo-mode?start=1&duration=120"
     }
   }
@@ -774,7 +734,6 @@ struct CeoFixedWidgetView: View {
     case .habits: return "Habits"
     case .dashboard: return "Dashboard"
     case .habitsTable: return "Habits Table"
-    case .focus: return "Focus"
     case .blackout: return "Blackout"
     }
   }

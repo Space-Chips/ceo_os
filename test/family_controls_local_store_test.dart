@@ -29,19 +29,22 @@ void main() {
       expect(websites.first.urlDomain, isNull);
     });
 
-    test('can later hydrate website domain label without changing id', () async {
-      final created = await store.createBlockedWebsiteRecord(
-        createdBy: 'user-1',
-        urlDomain: null,
-      );
-      expect(created, isNotNull);
+    test(
+      'can later hydrate website domain label without changing id',
+      () async {
+        final created = await store.createBlockedWebsiteRecord(
+          createdBy: 'user-1',
+          urlDomain: null,
+        );
+        expect(created, isNotNull);
 
-      await store.updateBlockedWebsiteDomain(created!.id, 'youtube.com');
+        await store.updateBlockedWebsiteDomain(created!.id, 'youtube.com');
 
-      final websites = await store.getBlockedWebsites();
-      expect(websites.length, 1);
-      expect(websites.first.id, created.id);
-      expect(websites.first.urlDomain, 'youtube.com');
-    });
+        final websites = await store.getBlockedWebsites();
+        expect(websites.length, 1);
+        expect(websites.first.id, created.id);
+        expect(websites.first.urlDomain, 'youtube.com');
+      },
+    );
   });
 }

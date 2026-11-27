@@ -1,26 +1,24 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import {
+  type Json,
+  normalizeText,
+  planSubscriptionUpdate,
+  type RevenueCatEvent,
+} from './logic.ts';
 
-type Json = string | number | boolean | null | { [key: string]: Json } | Json[];
-
-type RevenueCatEvent = {
-  id?: string;
-  type?: string;
-  app_user_id?: string;
-  original_app_user_id?: string;
-  product_id?: string;
-  entitlement_ids?: string[];
-  store?: string;
-  purchased_at_ms?: number;
-  expiration_at_ms?: number | null;
-  canceled_at_ms?: number | null;
-  event_timestamp_ms?: number;
-  period_type?: string;
-  aliases?: string[];
-  [key: string]: Json | undefined;
-};
+// Slug déployé : `super-processor` (le dossier s'appelle revenuecat-webhook).
+// Déploiement et ordre : docs/SERVER_ACCESS_TIERS.md.
+//
+// Ce que la fonction tient à jour : billing_subscriptions (statut, période, plan
+// `tier`). Le plan effectif d'un utilisateur est calculé par la base
+// (_wakeapp_tier / get_my_access) ; la décision événement → colonnes est dans
+// logic.ts.
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
-const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+// SERVICE_ROLE_KEY est le secret déjà utilisé par la version déployée ;
+// SUPABASE_SERVICE_ROLE_KEY est celui que Supabase injecte lui-même.
+const serviceRoleKey = Deno.env.get('SERVICE_ROLE_KEY') ||
+  Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
 const revenueCatAuth = Deno.env.get('REVENUECAT_WEBHOOK_AUTH') ?? '';
 
 if (!supabaseUrl || !serviceRoleKey) {
@@ -85,11 +83,7 @@ Deno.serve(async (request) => {
     return new Response('Missing event.id', { status: 400 });
   }
 
-  const status = deriveStatus(event);
   const providerPayload = payload as Json;
-  const periodStartsAt = toIsoString(event.purchased_at_ms);
-  const periodEndsAt = toIsoString(event.expiration_at_ms);
-  const canceledAt = toIsoString(event.canceled_at_ms);
 
   const { error: eventError } = await supabase.from('billing_webhook_events').upsert(
     {
@@ -103,18 +97,9 @@ Deno.serve(async (request) => {
   );
 
   if (eventError) {
-    await supabase.from('billing_subscriptions').upsert(
-      {
-        created_by: appUserId,
-        provider: 'revenuecat',
-        status: 'inactive',
-        last_error: `Failed to persist webhook event: ${eventError.message}`,
-        last_error_at: new Date().toISOString(),
-        last_webhook_event_id: eventId,
-        last_webhook_event_at: new Date().toISOString(),
-        last_synced_at: new Date().toISOString(),
-      },
-      { onConflict: 'created_by' },
+    await recordError(
+      appUserId,
+      `Failed to persist webhook event: ${eventError.message}`,
     );
     return new Response(`Failed to persist webhook event: ${eventError.message}`, {
       status: 500,
@@ -128,11 +113,23 @@ Deno.serve(async (request) => {
     : Date.now();
   const incomingTimestamp = new Date(incomingTimestampMs);
 
-  const { data: existingSubscription } = await supabase
+  const { data: existingSubscription, error: existingError } = await supabase
     .from('billing_subscriptions')
-    .select('last_webhook_event_at, last_webhook_event_id')
+    .select('last_webhook_event_at, last_webhook_event_id, tier')
     .eq('created_by', appUserId)
     .maybeSingle();
+
+  if (existingError) {
+    // Ne pas décider à l'aveugle : 5xx → RevenueCat rejoue la livraison.
+    await recordError(
+      appUserId,
+      `Failed to read billing subscription: ${existingError.message}`,
+    );
+    return new Response(
+      `Failed to read billing subscription: ${existingError.message}`,
+      { status: 500 },
+    );
+  }
 
   if (
     existingSubscription?.last_webhook_event_id === eventId
@@ -150,45 +147,27 @@ Deno.serve(async (request) => {
     return Response.json({ ok: true, skipped: 'stale' });
   }
 
+  const update = planSubscriptionUpdate(event, existingSubscription, {
+    appUserId,
+    eventId,
+    eventAt: incomingTimestamp,
+    now: new Date(),
+    payload: providerPayload,
+  });
+
+  if (update.action === 'ignore') {
+    // L'événement reste dans billing_webhook_events ; l'abonnement n'est pas touché.
+    return Response.json({ ok: true, ignored: update.reason });
+  }
+
   const { error: subscriptionError } = await supabase.from(
     'billing_subscriptions',
-  ).upsert(
-    {
-      created_by: appUserId,
-      status,
-      provider: 'revenuecat',
-      external_customer_id: normalizeText(event.original_app_user_id) ?? appUserId,
-      external_subscription_id: normalizeText(event.id) ?? normalizeText(event.product_id),
-      product_id: normalizeText(event.product_id),
-      price_id: normalizeText(event.product_id),
-      trial_ends_at:
-        event.period_type === 'trial' ? periodEndsAt : null,
-      period_starts_at: periodStartsAt,
-      period_ends_at: periodEndsAt,
-      canceled_at: canceledAt,
-      provider_payload: providerPayload,
-      last_webhook_event_id: eventId,
-      last_webhook_event_at: incomingTimestamp.toISOString(),
-      last_error: null,
-      last_error_at: null,
-      last_synced_at: new Date().toISOString(),
-    },
-    { onConflict: 'created_by' },
-  );
+  ).upsert(update.row, { onConflict: 'created_by' });
 
   if (subscriptionError) {
-    await supabase.from('billing_subscriptions').upsert(
-      {
-        created_by: appUserId,
-        provider: 'revenuecat',
-        status: 'inactive',
-        last_error: `Failed to upsert billing subscription: ${subscriptionError.message}`,
-        last_error_at: new Date().toISOString(),
-        last_webhook_event_id: eventId,
-        last_webhook_event_at: new Date().toISOString(),
-        last_synced_at: new Date().toISOString(),
-      },
-      { onConflict: 'created_by' },
+    await recordError(
+      appUserId,
+      `Failed to upsert billing subscription: ${subscriptionError.message}`,
     );
     return new Response(
       `Failed to upsert billing subscription: ${subscriptionError.message}`,
@@ -199,35 +178,18 @@ Deno.serve(async (request) => {
   return Response.json({ ok: true });
 });
 
-function normalizeText(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const normalized = value.trim();
-  return normalized.length == 0 ? null : normalized;
-}
-
-function toIsoString(timestampMs: number | null | undefined): string | null {
-  if (timestampMs == null) return null;
-  if (!Number.isFinite(timestampMs)) return null;
-  return new Date(timestampMs).toISOString();
-}
-
-function deriveStatus(event: RevenueCatEvent): string {
-  const type = (event.type ?? '').toUpperCase();
-  switch (type) {
-    case 'INITIAL_PURCHASE':
-    case 'RENEWAL':
-    case 'NON_RENEWING_PURCHASE':
-    case 'PRODUCT_CHANGE':
-    case 'UNCANCELLATION':
-      return event.period_type === 'trial' ? 'trialing' : 'active';
-    case 'BILLING_ISSUE':
-    case 'SUBSCRIPTION_PAUSED':
-      return 'past_due';
-    case 'CANCELLATION':
-      return 'canceled';
-    case 'EXPIRATION':
-      return 'inactive';
-    default:
-      return event.period_type === 'trial' ? 'trialing' : 'active';
-  }
+// Consigne une erreur SANS toucher au statut ni au marqueur d'ordre : un échec
+// passager ne doit ni retirer l'accès d'un abonné ni faire classer « périmée »
+// la nouvelle livraison de RevenueCat.
+async function recordError(appUserId: string, message: string): Promise<void> {
+  await supabase.from('billing_subscriptions').upsert(
+    {
+      created_by: appUserId,
+      provider: 'revenuecat',
+      last_error: message,
+      last_error_at: new Date().toISOString(),
+      last_synced_at: new Date().toISOString(),
+    },
+    { onConflict: 'created_by' },
+  );
 }

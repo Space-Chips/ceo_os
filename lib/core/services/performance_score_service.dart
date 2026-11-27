@@ -112,13 +112,13 @@ class PerformanceScoreService {
   }) {
     final focusSessionsCompleted =
         daily?.focusSessionsCompleted ??
-        dashboard.focusSessionsCompletedToday.takeIfPositive() ??
-        dashboard.focusSessions7d;
+        dashboard.blackoutSessionsCompletedToday.takeIfPositive() ??
+        dashboard.blackoutSessions7d;
     final deepWorkMinutes =
         daily?.deepWorkTimeMinutes.takeIfPositive() ??
         dashboard.deepWorkMinutesToday.takeIfPositive() ??
         weekly?.totalDeepWorkTimeMinutes ??
-        dashboard.totalFocusMinutes7d;
+        dashboard.totalBlackoutMinutes7d;
     final earlyExits =
         (daily?.focusSessionsBroken ?? 0) + (daily?.ceoSessionsBroken ?? 0) > 0
         ? (daily?.focusSessionsBroken ?? 0) + (daily?.ceoSessionsBroken ?? 0)

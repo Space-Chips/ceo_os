@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/providers/auth_provider.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
@@ -17,6 +18,15 @@ String humanizeAuthError(Object error, {LanguageProvider? language}) {
     final translated = language.t(key);
     // language.t() returns the key itself if not found; in that case use fallback.
     return translated == key ? fallback : translated;
+  }
+
+  // Checked before the string matching below: this one is a type, not a
+  // message, and it is the only error here the server refuses to name.
+  if (error is EmailAlreadyRegistered) {
+    return t(
+      'auth_error_email_taken',
+      'This address already has an account. Use "Have an account? Sign in".',
+    );
   }
 
   final raw = error.toString();

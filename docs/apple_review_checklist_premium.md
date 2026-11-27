@@ -38,6 +38,7 @@ Entry points to test:
 - If a trial exists, disclose:
   - trial duration
   - that the subscription auto‑renews unless canceled at least 24 hours before end (Apple‑style wording)
+- The paywall derives the trial from the store product's free introductory offer and the store's eligibility answer; it states start / reminder / first-charge dates and the post-trial price. Configuration: see `docs/PAYWALL_TRIAL_RUNBOOK.md`.
 
 ## Restore behavior
 

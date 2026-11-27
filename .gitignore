@@ -75,3 +75,17 @@ extractor.py
 # Node.js artifacts inside helper scripts (Apple JWT generator, etc.)
 scripts/node_modules/
 scripts/package-lock.json
+
+# Supabase CLI scratch state (project refs, pooler URL) — machine-local
+supabase/.temp/
+
+# Embedded clones, not submodules — kept locally only
+_HUB/marketing/automation/postiz/postiz-docker-compose/
+ios/flame/
+
+# Clés privées APNs — jamais versionnées
+key/
+*.p8
+
+# Codes partenaires et QR codes générés (des accès : jamais dans git)
+_HUB/partenaires/

@@ -68,11 +68,15 @@ class SettingsRepository {
   }
 
   Future<void> saveOnboardingSetup(OnboardingSetupData setup) async {
+    // A hand-over that carries only the look has blank answers: those are not
+    // written, so they never overwrite what the account already holds.
     await _upsertSettingsFields({
       'theme_preset': setup.themePresetId,
-      'onboarding_goal': setup.goal,
-      'onboarding_discipline': setup.discipline,
-      'onboarding_focus_challenge': setup.focusChallenge,
+      if (setup.goal.isNotEmpty) 'onboarding_goal': setup.goal,
+      if (setup.discipline.isNotEmpty)
+        'onboarding_discipline': setup.discipline,
+      if (setup.focusChallenge.isNotEmpty)
+        'onboarding_focus_challenge': setup.focusChallenge,
       'theme_updated_at': DateTime.now().toIso8601String(),
     });
   }

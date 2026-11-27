@@ -5,14 +5,19 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../components/components.dart';
+import '../../components/skeleton.dart';
+import '../../core/access/entitlement_controller.dart';
+import '../../core/access/paid_feature.dart';
+import '../../core/access/paywall_launcher.dart';
 import '../../core/models/task_models.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/task_provider.dart';
 import '../../core/providers/theme_provider.dart';
-import '../../core/repositories/premium_repository.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
+import '../first_run/first_run_models.dart';
+import '../first_run/widgets/first_run_beacon.dart';
 import 'add_task_sheet.dart';
 import 'task_importance_theme.dart';
 import '../../components/ambient_backdrop.dart';
@@ -28,17 +33,29 @@ class TasksScreen extends StatefulWidget {
 }
 
 class _TasksScreenState extends State<TasksScreen> {
-  final PremiumRepository _premiumRepository = PremiumRepository();
+  /// Lengths of the placeholder task titles, as a share of their line: uneven,
+  /// like real titles.
+  static const _skeletonTitleWidths = [0.82, 0.58, 0.9, 0.66, 0.74];
+
   final PageController _pageController = PageController();
   _TaskTab _activeTab = _TaskTab.list;
+
+  // True once this screen's own read (completed tasks included) is done. The
+  // provider may already hold the open tasks from the home's read, which
+  // leaves out the completed ones the history is made of.
+  bool _completedRead = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await context.read<TaskProvider>().loadTasksWithCompleted(
-        includeCompleted: true,
-      );
+      try {
+        await context.read<TaskProvider>().loadTasksWithCompleted(
+          includeCompleted: true,
+        );
+      } finally {
+        if (mounted) setState(() => _completedRead = true);
+      }
     });
   }
 
@@ -75,10 +92,8 @@ class _TasksScreenState extends State<TasksScreen> {
   }
 
   Future<void> _showAddTask() async {
-    final check = await _premiumRepository.canCreateTask();
-    if (!mounted) return;
-    if (!check.allowed) {
-      await showPremiumGateDialog(context, check);
+    if (!context.read<EntitlementController>().can(PaidFeature.tasks)) {
+      await showPaywall(context, feature: PaidFeature.tasks);
       return;
     }
     showCupertinoModalPopup(
@@ -102,24 +117,6 @@ class _TasksScreenState extends State<TasksScreen> {
       return;
     }
     await provider.completeTask(task.id);
-  }
-
-  int _importanceWeight(String? raw) {
-    switch ((raw ?? '').toLowerCase()) {
-      case 'crucial':
-      case 'critical':
-        return 4;
-      case 'essential':
-      case 'high':
-        return 3;
-      case 'average':
-      case 'medium':
-        return 2;
-      case 'low':
-        return 1;
-      default:
-        return 0;
-    }
   }
 
   int _timeWeight(String? raw) {
@@ -146,12 +143,12 @@ class _TasksScreenState extends State<TasksScreen> {
     }
   }
 
+  // Importance now lives on the model, so the matrix here and the notification
+  // that chases a neglected task cannot disagree about what "important" means.
   int _priorityScore(ParetoTask task) =>
-      (_importanceWeight(task.importanceLevel) * 10) +
-      _timeWeight(task.timeDuration);
+      (task.importanceWeight * 10) + _timeWeight(task.timeDuration);
 
-  bool _isImportant(ParetoTask task) =>
-      _importanceWeight(task.importanceLevel) >= 3;
+  bool _isImportant(ParetoTask task) => task.isImportant;
 
   bool _isQuick(ParetoTask task) => _timeWeight(task.timeDuration) >= 5;
 
@@ -225,6 +222,41 @@ class _TasksScreenState extends State<TasksScreen> {
     }
   }
 
+  /// The swipe hint — and the guide's pointer for the matrix step.
+  ///
+  /// Every other step points at a button, so the beacon has something obvious
+  /// to blink. This one asks for a *gesture*, which has no control of its own;
+  /// the line that names the gesture is the closest thing to one, so that is
+  /// what blinks.
+  ///
+  /// It also comes out of its whisper while the guide is asking. At rest this
+  /// hint is deliberately faint — it repeats itself on every visit and must not
+  /// compete with the tasks. A halo drawn around text nobody reads would not
+  /// make the gesture any clearer. Only the colour changes, never the weight:
+  /// reflowing the text inside a pulsing halo reads as a glitch.
+  Widget _swipeHintLine(LanguageProvider language) {
+    return ValueListenableBuilder<FirstRunStep?>(
+      valueListenable: firstRunTarget,
+      builder: (context, target, _) {
+        final pointing = target == FirstRunStep.taskMatrix;
+        return FirstRunBeacon(
+          step: FirstRunStep.taskMatrix,
+          radius: 12,
+          onEdge: false,
+          child: Text(
+            _swipeHint(language),
+            style: AppTypography.caption1.copyWith(
+              fontSize: 12,
+              color: pointing
+                  ? AppColors.label
+                  : AppColors.tertiaryLabel.withValues(alpha: 0.5),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   String _swipeHint(LanguageProvider language) {
     switch (_activeTab) {
       case _TaskTab.list:
@@ -239,7 +271,7 @@ class _TasksScreenState extends State<TasksScreen> {
   String _titleByTab(LanguageProvider language) {
     switch (_activeTab) {
       case _TaskTab.list:
-        return language.t('tasks_tab_title_todo');
+        return language.t('l16b_tasks_tab_title_todo');
       case _TaskTab.matrix:
         return language.t('tasks_tab_title_matrix');
       case _TaskTab.history:
@@ -285,6 +317,9 @@ class _TasksScreenState extends State<TasksScreen> {
         child: SafeArea(
           child: Consumer<TaskProvider>(
             builder: (context, prov, _) {
+              // Until the first read is done an empty list means "not read
+              // yet": each tab shows its skeleton, never its empty state.
+              final loading = !prov.hasLoaded;
               final allTasks = [...prov.tasks];
               final uncompleted = allTasks.where((t) => !t.completed).toList();
               uncompleted.sort(
@@ -327,11 +362,18 @@ class _TasksScreenState extends State<TasksScreen> {
                           final tabs = _TaskTab.values;
                           if (index < 0 || index >= tabs.length) return;
                           setState(() => _activeTab = tabs[index]);
+                          // The matrix is a tab, not a route, so the first-run
+                          // guide can't see it from the router — this is the
+                          // only place that knows the user actually got there.
+                          if (tabs[index] == _TaskTab.matrix) {
+                            firstRunVisited.value = FirstRunStep.taskMatrix;
+                          }
                         },
                         children: [
                           _buildListTab(
                             key: const ValueKey('list'),
                             language: language,
+                            loading: loading,
                             topFive: topFive,
                             others: others,
                             onAdd: _showAddTask,
@@ -340,6 +382,7 @@ class _TasksScreenState extends State<TasksScreen> {
                           _buildMatrixTab(
                             key: const ValueKey('matrix'),
                             language: language,
+                            loading: loading,
                             quickImportant: quickImportant.toList(),
                             slowImportant: slowImportant.toList(),
                             quickNotImportant: quickNotImportant.toList(),
@@ -349,6 +392,7 @@ class _TasksScreenState extends State<TasksScreen> {
                           _buildHistoryTab(
                             key: const ValueKey('history'),
                             language: language,
+                            loading: loading || !_completedRead,
                             tasks: recentWeekTasks,
                             onToggle: (task) async {
                               if (task.completed) {
@@ -362,13 +406,7 @@ class _TasksScreenState extends State<TasksScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    Text(
-                      _swipeHint(language),
-                      style: AppTypography.caption1.copyWith(
-                        fontSize: 12,
-                        color: AppColors.tertiaryLabel.withValues(alpha: 0.5),
-                      ),
-                    ),
+                    _swipeHintLine(language),
                   ],
                 ),
               );
@@ -452,36 +490,119 @@ class _TasksScreenState extends State<TasksScreen> {
   Widget _buildListTab({
     required Key key,
     required LanguageProvider language,
+    required bool loading,
+    required List<ParetoTask> topFive,
+    required List<ParetoTask> others,
+    required Future<void> Function() onAdd,
+    required Future<void> Function(ParetoTask task) onOpenTask,
+  }) {
+    return SkeletonSwap(
+      key: key,
+      loading: loading,
+      skeleton: (_) => _listSkeleton(language: language, onAdd: onAdd),
+      child: (_) => _listContent(
+        language: language,
+        topFive: topFive,
+        others: others,
+        onAdd: onAdd,
+        onOpenTask: onOpenTask,
+      ),
+    );
+  }
+
+  /// The list tab before the tasks are read: the section titles, the add
+  /// buttons and the ranks are real; the five priority cards and two of the
+  /// other tasks carry bones.
+  Widget _listSkeleton({
+    required LanguageProvider language,
+    required Future<void> Function() onAdd,
+  }) {
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.zero,
+      children: [
+        _prioritiesHeader(language: language, onAdd: onAdd),
+        const SizedBox(height: 12),
+        for (var rank = 1; rank <= 5; rank++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _priorityCard(rank: rank, language: language, task: null),
+          ),
+        const SizedBox(height: 8),
+        _otherTasksHeader(language),
+        const SizedBox(height: 8),
+        for (var rank = 6; rank <= 7; rank++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _otherTaskCard(rank: rank, language: language, task: null),
+          ),
+        const SizedBox(height: 16),
+        Center(child: _addTaskButton(language: language, onAdd: onAdd)),
+      ],
+    );
+  }
+
+  Widget _otherTasksHeader(LanguageProvider language) {
+    return Row(
+      children: [
+        Container(width: 2, height: 24, color: AppColors.tertiaryLabel),
+        const SizedBox(width: 10),
+        Text(
+          language.t('tasks_other_tasks'),
+          style: AppTypography.overline.copyWith(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: AppColors.tertiaryLabel.withValues(alpha: 0.72),
+            letterSpacing: 1.2,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _prioritiesHeader({
+    required LanguageProvider language,
+    required Future<void> Function() onAdd,
+  }) {
+    return Row(
+      children: [
+        Container(
+          width: 2,
+          height: 28,
+          color: AppColors.glassHighlight.withValues(alpha: 0.7),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            language.t('tasks_your_priorities'),
+            style: AppTypography.title2.copyWith(
+              fontSize: 24,
+              fontWeight: FontWeight.w700,
+              color: AppColors.label,
+            ),
+          ),
+        ),
+        // The guide's next click, blinking on the real control.
+        FirstRunBeacon(
+          step: FirstRunStep.taskCreate,
+          radius: 14,
+          child: _DarkGlassAddButton(onTap: onAdd),
+        ),
+      ],
+    );
+  }
+
+  Widget _listContent({
+    required LanguageProvider language,
     required List<ParetoTask> topFive,
     required List<ParetoTask> others,
     required Future<void> Function() onAdd,
     required Future<void> Function(ParetoTask task) onOpenTask,
   }) {
     return ListView(
-      key: key,
       padding: EdgeInsets.zero,
       children: [
-        Row(
-          children: [
-            Container(
-              width: 2,
-              height: 28,
-              color: AppColors.glassHighlight.withValues(alpha: 0.7),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                language.t('tasks_your_priorities'),
-                style: AppTypography.title2.copyWith(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.label,
-                ),
-              ),
-            ),
-            _DarkGlassAddButton(onTap: onAdd),
-          ],
-        ),
+        _prioritiesHeader(language: language, onAdd: onAdd),
         const SizedBox(height: 12),
         if (topFive.isEmpty)
           GlassCard(
@@ -528,21 +649,7 @@ class _TasksScreenState extends State<TasksScreen> {
           }),
         if (others.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Container(width: 2, height: 24, color: AppColors.tertiaryLabel),
-              const SizedBox(width: 10),
-              Text(
-                language.t('tasks_other_tasks'),
-                style: AppTypography.overline.copyWith(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.tertiaryLabel.withValues(alpha: 0.72),
-                  letterSpacing: 1.2,
-                ),
-              ),
-            ],
-          ),
+          _otherTasksHeader(language),
           const SizedBox(height: 8),
           ...others.asMap().entries.map((entry) {
             final idx = entry.key;
@@ -560,149 +667,41 @@ class _TasksScreenState extends State<TasksScreen> {
         ],
         if (topFive.isNotEmpty) ...[
           const SizedBox(height: 16),
-          Center(
-            // Match the top-right "+" button (_DarkGlassAddButton) exactly:
-            // same fill, same border color and width, same corner radius, same
-            // icon size and tint. The only difference is this one also shows
-            // the "Add Task" label, so we extend the height/width to fit.
-            child: _PressScale(
-              onTap: onAdd,
-              child: Container(
-                height: 46,
-                padding: const EdgeInsets.symmetric(horizontal: 22),
-                decoration: BoxDecoration(
-                  color: AppColors.topBarControlBackground,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: AppColors.topBarControlBorder,
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      CupertinoIcons.add,
-                      size: 20,
-                      color: AppColors.label,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Add Task',
-                      style: AppTypography.mono.copyWith(
-                        fontSize: 15,
-                        color: AppColors.label,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+          Center(child: _addTaskButton(language: language, onAdd: onAdd)),
         ],
       ],
     );
   }
 
-  Widget _priorityCard({
-    required int rank,
+  // Match the top-right "+" button (_DarkGlassAddButton) exactly: same fill,
+  // same border color and width, same corner radius, same icon size and tint.
+  // The only difference is this one also shows the "Add Task" label, so we
+  // extend the height/width to fit.
+  Widget _addTaskButton({
     required LanguageProvider language,
-    required ParetoTask task,
-    required Future<void> Function() onTap,
+    required Future<void> Function() onAdd,
   }) {
-    final palette = _paletteForImportance(task.importanceLevel);
-    // Symmetric cascade: each subsequent priority is inset from both sides so
-    // it stays visually centered while becoming progressively narrower —
-    // Apple-style tapering rather than a one-sided shrink.
-    final cascadeInset = ((rank - 1).clamp(0, 6)) * 7.0;
     return _PressScale(
-      onTap: onTap,
+      onTap: onAdd,
       child: Container(
-        margin: EdgeInsets.symmetric(horizontal: cascadeInset),
-        // Slightly larger padding to give each card more presence — matches
-        // the model's perceived "weight" while staying within iOS row-height
-        // conventions.
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+        height: 46,
+        padding: const EdgeInsets.symmetric(horizontal: 22),
         decoration: BoxDecoration(
-          // Softer, more iOS-like rounding (24 → 20).
-          borderRadius: BorderRadius.circular(20),
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [AppColors.cardBackgroundAlt, AppColors.cardBase],
-          ),
-          // Discreet colored ring; the importance is carried by the badge,
-          // not the card outline.
-          border: Border.all(
-            color: palette.border.withValues(alpha: 0.32),
-            width: _taskCardBorderWidth(task.importanceLevel),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.glassShadow.withValues(
-                alpha: AppColors.isDark ? 0.10 : 0.05,
-              ),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-              spreadRadius: -10,
-            ),
-          ],
+          color: AppColors.topBarControlBackground,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.topBarControlBorder, width: 1),
         ),
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            // Rank chip — no border, slightly bigger (44 → 48) so it matches
-            // the more generous card padding.
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: AppColors.topBarControlBackground,
-              ),
-              child: Center(
-                child: Text(
-                  '$rank',
-                  style: AppTypography.footnote.copyWith(
-                    fontSize: 17,
-                    color: AppColors.label.withValues(alpha: 0.9),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    task.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.mono.copyWith(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.label,
-                      height: 1.15,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      _importanceBadge(task, palette, language: language),
-                      const SizedBox(width: 10),
-                      Text(
-                        _durationLabel(task.timeDuration, language),
-                        style: AppTypography.mono.copyWith(
-                          fontSize: 14,
-                          color: AppColors.secondaryLabel,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+            Icon(CupertinoIcons.add, size: 20, color: AppColors.label),
+            const SizedBox(width: 8),
+            Text(
+              language.t('tasks_add_task'),
+              style: AppTypography.mono.copyWith(
+                fontSize: 15,
+                color: AppColors.label,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ],
@@ -711,80 +710,222 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
-  Widget _otherTaskCard({
+  /// One of the five priorities. Without a [task] (tasks not read yet) the
+  /// rank and the frame are real and the title, importance and duration are
+  /// bones.
+  Widget _priorityCard({
     required int rank,
     required LanguageProvider language,
-    required ParetoTask task,
-    required Future<void> Function() onTap,
+    required ParetoTask? task,
+    Future<void> Function()? onTap,
   }) {
-    final palette = _paletteForImportance(task.importanceLevel);
-    return _PressScale(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [AppColors.cardBackgroundAlt, AppColors.cardBase],
-          ),
-          border: Border.all(
-            color: AppColors.border,
-            width: _taskCardBorderWidth(task.importanceLevel),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.glassShadow.withValues(
-                alpha: AppColors.isDark ? 0.16 : 0.09,
-              ),
-              blurRadius: 12,
-              offset: const Offset(0, 6),
-            ),
-          ],
+    final palette = _paletteForImportance(task?.importanceLevel);
+    final titleStyle = AppTypography.mono.copyWith(
+      fontSize: 19,
+      fontWeight: FontWeight.w700,
+      color: AppColors.label,
+      height: 1.15,
+    );
+    final durationStyle = AppTypography.mono.copyWith(
+      fontSize: 14,
+      color: AppColors.secondaryLabel,
+      fontWeight: FontWeight.w500,
+    );
+    // Symmetric cascade: each subsequent priority is inset from both sides so
+    // it stays visually centered while becoming progressively narrower —
+    // Apple-style tapering rather than a one-sided shrink.
+    final cascadeInset = ((rank - 1).clamp(0, 6)) * 7.0;
+    final ring = _taskCardBorderWidth(task?.importanceLevel);
+    final card = Container(
+      margin: EdgeInsets.symmetric(horizontal: cascadeInset),
+      // Slightly larger padding to give each card more presence — matches
+      // the model's perceived "weight" while staying within iOS row-height
+      // conventions. The ring's width is taken from the padding, so every
+      // card (and its placeholder) is as tall whatever its importance.
+      padding: EdgeInsets.all(18 - ring),
+      decoration: BoxDecoration(
+        // Softer, more iOS-like rounding (24 → 20).
+        borderRadius: BorderRadius.circular(20),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [AppColors.cardBackgroundAlt, AppColors.cardBase],
         ),
-        child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: AppColors.topBarControlBackground,
-                border: Border.all(
-                  color: AppColors.topBarControlBorder,
-                  width: 1,
-                ),
-              ),
-              child: Center(
-                child: Text(
-                  '$rank',
-                  style: AppTypography.footnote.copyWith(
-                    fontSize: 16,
-                    color: AppColors.tertiaryLabel,
-                    fontWeight: FontWeight.w600,
-                  ),
+        // Discreet colored ring; the importance is carried by the badge,
+        // not the card outline.
+        border: Border.all(
+          color: palette.border.withValues(alpha: 0.32),
+          width: ring,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.glassShadow.withValues(
+              alpha: AppColors.isDark ? 0.10 : 0.05,
+            ),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+            spreadRadius: -10,
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Rank chip — no border, slightly bigger (44 → 48) so it matches
+          // the more generous card padding.
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: AppColors.topBarControlBackground,
+            ),
+            child: Center(
+              child: Text(
+                '$rank',
+                style: AppTypography.footnote.copyWith(
+                  fontSize: 17,
+                  color: AppColors.label.withValues(alpha: 0.9),
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (task == null)
+                  FractionallySizedBox(
+                    widthFactor: _skeletonTitleWidths[(rank - 1) %
+                        _skeletonTitleWidths.length],
+                    child: Bone.text(titleStyle),
+                  )
+                else
                   Text(
                     task.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppTypography.headline.copyWith(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.secondaryLabel,
-                    ),
+                    style: titleStyle,
                   ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    if (task == null) ...[
+                      _importanceBadgeBone(width: 84),
+                      const SizedBox(width: 10),
+                      Bone.text(durationStyle, width: rank.isEven ? 26 : 38),
+                    ] else ...[
+                      _importanceBadge(task, palette, language: language),
+                      const SizedBox(width: 10),
+                      Text(
+                        _durationLabel(task.timeDuration, language),
+                        style: durationStyle,
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    // A placeholder does not answer to touch.
+    if (task == null) return card;
+    return _PressScale(onTap: onTap, child: card);
+  }
+
+  /// A task past the first five. Without a [task] (tasks not read yet) the
+  /// rank and the frame are real and the title, importance and duration are
+  /// bones.
+  Widget _otherTaskCard({
+    required int rank,
+    required LanguageProvider language,
+    required ParetoTask? task,
+    Future<void> Function()? onTap,
+  }) {
+    final palette = _paletteForImportance(task?.importanceLevel);
+    final titleStyle = AppTypography.headline.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      color: AppColors.secondaryLabel,
+    );
+    final durationStyle = AppTypography.caption1.copyWith(
+      fontSize: 11,
+      color: AppColors.tertiaryLabel.withValues(alpha: 0.72),
+    );
+    // As on the priority cards, the ring's width comes out of the padding.
+    final ring = _taskCardBorderWidth(task?.importanceLevel);
+    final card = Container(
+      padding: EdgeInsets.all(16 - ring),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [AppColors.cardBackgroundAlt, AppColors.cardBase],
+        ),
+        border: Border.all(color: AppColors.border, width: ring),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.glassShadow.withValues(
+              alpha: AppColors.isDark ? 0.16 : 0.09,
+            ),
+            blurRadius: 12,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: AppColors.topBarControlBackground,
+              border: Border.all(
+                color: AppColors.topBarControlBorder,
+                width: 1,
+              ),
+            ),
+            child: Center(
+              child: Text(
+                '$rank',
+                style: AppTypography.footnote.copyWith(
+                  fontSize: 16,
+                  color: AppColors.tertiaryLabel,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (task == null)
+                  FractionallySizedBox(
+                    widthFactor: rank.isEven ? 0.62 : 0.46,
+                    child: Bone.text(titleStyle),
+                  )
+                else
+                  Text(
+                    task.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: titleStyle,
+                  ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    if (task == null) ...[
+                      _importanceBadgeBone(width: 62, compact: true),
+                      const SizedBox(width: 6),
+                      Bone.text(durationStyle, width: 24),
+                    ] else ...[
                       _importanceBadge(
                         task,
                         palette,
@@ -794,22 +935,20 @@ class _TasksScreenState extends State<TasksScreen> {
                       const SizedBox(width: 6),
                       Text(
                         _durationLabel(task.timeDuration, language),
-                        style: AppTypography.caption1.copyWith(
-                          fontSize: 11,
-                          color: AppColors.tertiaryLabel.withValues(
-                            alpha: 0.72,
-                          ),
-                        ),
+                        style: durationStyle,
                       ),
                     ],
-                  ),
-                ],
-              ),
+                  ],
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
+    // A placeholder does not answer to touch.
+    if (task == null) return card;
+    return _PressScale(onTap: onTap, child: card);
   }
 
   Widget _importanceBadge(
@@ -818,42 +957,100 @@ class _TasksScreenState extends State<TasksScreen> {
     required LanguageProvider language,
     bool compact = false,
   }) {
+    // The ring's width comes out of the padding: every badge, and its
+    // placeholder, is its text line plus the padding, whatever its border.
+    final ring = _importanceBadgeBorderWidth(task.importanceLevel);
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: compact ? 8 : 10,
-        vertical: compact ? 3 : 4,
+        horizontal: (compact ? 8 : 10) - ring,
+        vertical: (compact ? 3 : 4) - ring,
       ),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(8),
         color: palette.badgeBg,
         border: Border.all(
           color: palette.badgeBorder,
-          width: _importanceBadgeBorderWidth(task.importanceLevel),
+          width: ring,
         ),
       ),
       child: Text(
         _importanceLabel(task.importanceLevel, language),
-        style: AppTypography.overline.copyWith(
-          fontSize: compact ? 10 : 12,
-          color: palette.badgeText,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.4,
-        ),
+        style: _importanceBadgeStyle(
+          compact: compact,
+        ).copyWith(color: palette.badgeText),
       ),
     );
+  }
+
+  TextStyle _importanceBadgeStyle({required bool compact}) =>
+      AppTypography.overline.copyWith(
+        fontSize: compact ? 10 : 12,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.4,
+      );
+
+  /// The importance badge before the task is read: the badge's own height
+  /// (its text line and padding, the border being inside it) and its own
+  /// corners.
+  Widget _importanceBadgeBone({required double width, bool compact = false}) {
+    final painter = TextPainter(
+      text: TextSpan(text: 'M', style: _importanceBadgeStyle(compact: compact)),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final lineHeight = painter.height;
+    painter.dispose();
+    final height = lineHeight + 2 * (compact ? 3 : 4);
+    return Bone(width: width, height: height, radius: 8);
   }
 
   Widget _buildMatrixTab({
     required Key key,
     required LanguageProvider language,
+    required bool loading,
     required List<ParetoTask> quickImportant,
     required List<ParetoTask> slowImportant,
     required List<ParetoTask> quickNotImportant,
     required List<ParetoTask> slowNotImportant,
     required Future<void> Function(ParetoTask task) onOpenTask,
   }) {
-    return ListView(
+    // Before the tasks are read the quadrants, their titles and the axes are
+    // real; each quadrant holds bones where its tasks go.
+    return SkeletonSwap(
       key: key,
+      loading: loading,
+      skeleton: (_) => _matrixContent(
+        language: language,
+        quickImportant: null,
+        slowImportant: null,
+        quickNotImportant: null,
+        slowNotImportant: null,
+        onOpenTask: onOpenTask,
+      ),
+      child: (_) => _matrixContent(
+        language: language,
+        quickImportant: quickImportant,
+        slowImportant: slowImportant,
+        quickNotImportant: quickNotImportant,
+        slowNotImportant: slowNotImportant,
+        onOpenTask: onOpenTask,
+      ),
+    );
+  }
+
+  /// The matrix; a null list is a quadrant whose tasks are not read yet.
+  Widget _matrixContent({
+    required LanguageProvider language,
+    required List<ParetoTask>? quickImportant,
+    required List<ParetoTask>? slowImportant,
+    required List<ParetoTask>? quickNotImportant,
+    required List<ParetoTask>? slowNotImportant,
+    required Future<void> Function(ParetoTask task) onOpenTask,
+  }) {
+    final loading = quickImportant == null;
+    return ListView(
+      physics: loading ? const NeverScrollableScrollPhysics() : null,
       padding: EdgeInsets.zero,
       children: [
         if (language.t('tasks_matrix_impact_axis').isNotEmpty)
@@ -882,6 +1079,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 accent: AppColors.error.withValues(alpha: 0.35),
                 overlay: AppColors.error.withValues(alpha: 0.08),
                 tasks: quickImportant,
+                boneWidths: const [0.86, 0.6],
                 onTapTask: onOpenTask,
               ),
             ),
@@ -894,6 +1092,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 accent: AppColors.activeBorder,
                 overlay: AppColors.accentSurfaceSoft.withValues(alpha: 0.5),
                 tasks: slowImportant,
+                boneWidths: const [0.7],
                 onTapTask: onOpenTask,
               ),
             ),
@@ -910,6 +1109,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 accent: AppColors.warning.withValues(alpha: 0.35),
                 overlay: AppColors.warning.withValues(alpha: 0.08),
                 tasks: quickNotImportant,
+                boneWidths: const [0.64],
                 onTapTask: onOpenTask,
               ),
             ),
@@ -922,6 +1122,7 @@ class _TasksScreenState extends State<TasksScreen> {
                 accent: AppColors.borderStrong,
                 overlay: AppColors.label.withValues(alpha: 0.04),
                 tasks: slowNotImportant,
+                boneWidths: const [0.78, 0.52],
                 onTapTask: onOpenTask,
               ),
             ),
@@ -947,13 +1148,16 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  /// One quadrant. With [tasks] null (not read yet) it holds one bone per
+  /// entry of [boneWidths], each the length of a task title.
   Widget _matrixQuadrant({
     required LanguageProvider language,
     required String title,
     required String subtitle,
     required Color accent,
     required Color overlay,
-    required List<ParetoTask> tasks,
+    required List<ParetoTask>? tasks,
+    required List<double> boneWidths,
     required Future<void> Function(ParetoTask task) onTapTask,
   }) {
     return ConstrainedBox(
@@ -1009,7 +1213,13 @@ class _TasksScreenState extends State<TasksScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                if (tasks.isEmpty)
+                if (tasks == null)
+                  for (final width in boneWidths)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _matrixTaskChip(task: null, boneWidth: width),
+                    )
+                else if (tasks.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 32),
                     child: Center(
@@ -1029,31 +1239,7 @@ class _TasksScreenState extends State<TasksScreen> {
                       padding: const EdgeInsets.only(bottom: 8),
                       child: _PressScale(
                         onTap: () => onTapTask(task),
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            color: AppColors.surfaceMuted,
-                            border: Border.all(
-                              color: AppColors.border,
-                              width: 1,
-                            ),
-                          ),
-                          child: Text(
-                            task.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTypography.headline.copyWith(
-                              fontSize: 16,
-                              color: AppColors.label,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
+                        child: _matrixTaskChip(task: task),
                       ),
                     ),
                   ),
@@ -1065,14 +1251,78 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  /// A task inside a quadrant; without a [task], a bone [boneWidth] of the
+  /// chip long stands for its title.
+  Widget _matrixTaskChip({required ParetoTask? task, double boneWidth = 1}) {
+    final style = AppTypography.headline.copyWith(
+      fontSize: 16,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        color: AppColors.surfaceMuted,
+        border: Border.all(color: AppColors.border, width: 1),
+      ),
+      child: task == null
+          ? Align(
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: boneWidth,
+                child: Bone.text(style),
+              ),
+            )
+          : Text(
+              task.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+    );
+  }
+
   Widget _buildHistoryTab({
     required Key key,
+    required LanguageProvider language,
+    required bool loading,
+    required List<ParetoTask> tasks,
+    required Future<void> Function(ParetoTask task) onToggle,
+  }) {
+    return SkeletonSwap(
+      key: key,
+      loading: loading,
+      skeleton: (_) => ListView(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: EdgeInsets.zero,
+        children: [
+          for (final width in _skeletonTitleWidths)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _historyCard(
+                language: language,
+                task: null,
+                boneWidth: width,
+              ),
+            ),
+        ],
+      ),
+      child: (_) => _historyContent(
+        language: language,
+        tasks: tasks,
+        onToggle: onToggle,
+      ),
+    );
+  }
+
+  Widget _historyContent({
     required LanguageProvider language,
     required List<ParetoTask> tasks,
     required Future<void> Function(ParetoTask task) onToggle,
   }) {
     return ListView(
-      key: key,
       padding: EdgeInsets.zero,
       children: [
         if (tasks.isEmpty)
@@ -1120,133 +1370,178 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  /// One task of the week. Without a [task] (tasks not read yet) the frame
+  /// is real and the title, importance, duration and check are bones, the
+  /// title [boneWidth] of its line long.
   Widget _historyCard({
     required LanguageProvider language,
+    required ParetoTask? task,
+    Future<void> Function()? onToggle,
+    double boneWidth = 0.7,
+  }) {
+    final titleStyle = AppTypography.headline.copyWith(
+      fontSize: 16,
+      color: AppColors.label,
+      fontWeight: FontWeight.w600,
+    );
+    final durationStyle = AppTypography.caption1.copyWith(
+      fontSize: 11,
+      color: AppColors.tertiaryLabel.withValues(alpha: 0.72),
+    );
+    final card = Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [AppColors.cardBackgroundAlt, AppColors.cardBase],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.border, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.glassShadow.withValues(
+              alpha: AppColors.isDark ? 0.16 : 0.09,
+            ),
+            blurRadius: AppColors.isDark ? 14 : 12,
+            offset: Offset(0, AppColors.isDark ? 7 : 6),
+          ),
+        ],
+      ),
+      child: task == null
+          ? Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      FractionallySizedBox(
+                        widthFactor: boneWidth,
+                        child: Bone.text(titleStyle),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Bone(width: boneWidth > 0.75 ? 76 : 58, height: 22),
+                          const SizedBox(width: 8),
+                          Bone.text(durationStyle, width: 26),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const Bone.circle(size: 32),
+              ],
+            )
+          : _historyCardRow(
+              language: language,
+              task: task,
+              titleStyle: titleStyle,
+              durationStyle: durationStyle,
+              onToggle: onToggle,
+            ),
+    );
+    if (task == null) return card;
+    return Opacity(
+      opacity: task.completed ? 0.9 : 1,
+      child: _PressScale(onTap: onToggle, child: card),
+    );
+  }
+
+  Widget _historyCardRow({
+    required LanguageProvider language,
     required ParetoTask task,
-    required Future<void> Function() onToggle,
+    required TextStyle titleStyle,
+    required TextStyle durationStyle,
+    required Future<void> Function()? onToggle,
   }) {
     final badgeStyle = _historyBadgeStyle(task.importanceLevel);
     final completedDate = task.completedDate;
-    return Opacity(
-      opacity: task.completed ? 0.9 : 1,
-      child: _PressScale(
-        onTap: onToggle,
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [AppColors.cardBackgroundAlt, AppColors.cardBase],
-            ),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.border, width: 1),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.glassShadow.withValues(
-                  alpha: AppColors.isDark ? 0.16 : 0.09,
-                ),
-                blurRadius: AppColors.isDark ? 14 : 12,
-                offset: Offset(0, AppColors.isDark ? 7 : 6),
-              ),
-            ],
-          ),
-          child: Row(
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+              Text(
+                task.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: titleStyle.copyWith(
+                  color: task.completed
+                      ? AppColors.label.withValues(alpha: 0.7)
+                      : AppColors.label,
+                  decoration: task.completed
+                      ? TextDecoration.lineThrough
+                      : TextDecoration.none,
+                  decorationColor: AppColors.secondaryLabel.withValues(
+                    alpha: 0.85,
+                  ),
+                  decorationThickness: task.completed ? 1.6 : null,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  _HistoryBadge(
+                    label: _importanceLabel(task.importanceLevel, language),
+                    style: badgeStyle,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _durationLabel(task.timeDuration, language),
+                    style: durationStyle,
+                  ),
+                  if (task.completed && completedDate != null) ...[
+                    const SizedBox(width: 8),
                     Text(
-                      task.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTypography.headline.copyWith(
-                        fontSize: 16,
-                        color: task.completed
-                            ? AppColors.label.withValues(alpha: 0.7)
-                            : AppColors.label,
-                        fontWeight: FontWeight.w600,
-                        decoration: task.completed
-                            ? TextDecoration.lineThrough
-                            : TextDecoration.none,
-                        decorationColor: AppColors.secondaryLabel.withValues(
-                          alpha: 0.85,
-                        ),
-                        decorationThickness: task.completed ? 1.6 : null,
+                      DateFormat(
+                        'MMM d',
+                        language.languageCode,
+                      ).format(completedDate),
+                      style: AppTypography.caption1.copyWith(
+                        fontSize: 12,
+                        color: AppColors.secondaryLabel.withValues(alpha: 0.7),
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        _HistoryBadge(
-                          label: _importanceLabel(
-                            task.importanceLevel,
-                            language,
-                          ),
-                          style: badgeStyle,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          _durationLabel(task.timeDuration, language),
-                          style: AppTypography.caption1.copyWith(
-                            fontSize: 11,
-                            color: AppColors.tertiaryLabel.withValues(
-                              alpha: 0.72,
-                            ),
-                          ),
-                        ),
-                        if (task.completed && completedDate != null) ...[
-                          const SizedBox(width: 8),
-                          Text(
-                            DateFormat('MMM d').format(completedDate),
-                            style: AppTypography.caption1.copyWith(
-                              fontSize: 12,
-                              color: AppColors.secondaryLabel.withValues(
-                                alpha: 0.7,
-                              ),
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
                   ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              CupertinoButton(
-                padding: EdgeInsets.zero,
-                minimumSize: Size.zero,
-                onPressed: onToggle,
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: AppColors.label.withValues(alpha: 0),
-                    border: Border.all(
-                      color: task.completed
-                          ? AppColors.success
-                          : AppColors.white.withValues(alpha: 0.12),
-                      width: 2,
-                    ),
-                  ),
-                  child: Center(
-                    child: Icon(
-                      CupertinoIcons.check_mark,
-                      size: 16,
-                      color: task.completed
-                          ? AppColors.success
-                          : AppColors.white.withValues(alpha: 0.16),
-                    ),
-                  ),
-                ),
+                ],
               ),
             ],
           ),
         ),
-      ),
+        const SizedBox(width: 12),
+        CupertinoButton(
+          padding: EdgeInsets.zero,
+          minimumSize: Size.zero,
+          onPressed: onToggle,
+          child: Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: AppColors.label.withValues(alpha: 0),
+              border: Border.all(
+                color: task.completed
+                    ? AppColors.success
+                    : AppColors.white.withValues(alpha: 0.12),
+                width: 2,
+              ),
+            ),
+            child: Center(
+              child: Icon(
+                CupertinoIcons.check_mark,
+                size: 16,
+                color: task.completed
+                    ? AppColors.success
+                    : AppColors.white.withValues(alpha: 0.16),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

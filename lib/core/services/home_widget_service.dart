@@ -9,7 +9,6 @@ import 'package:intl/intl.dart';
 import '../models/habit_models.dart';
 import '../models/task_models.dart';
 import '../providers/ceo_mode_provider.dart';
-import '../providers/focus_provider.dart';
 import '../providers/habit_provider.dart';
 import '../providers/language_provider.dart';
 import '../providers/task_provider.dart';
@@ -633,7 +632,6 @@ class CeoHomeWidgetService {
     'com.wakeapp.ceoos.widget.dashboard',
     'com.wakeapp.ceoos.widget.habits',
     'com.wakeapp.ceoos.widget.habits.table',
-    'com.wakeapp.ceoos.widget.focus',
     'com.wakeapp.ceoos.widget.blackout',
   ];
 
@@ -641,7 +639,6 @@ class CeoHomeWidgetService {
   static const String keyEnabledTodo = 'ceo_widget_enabled_todo';
   static const String keyEnabledDashboard = 'ceo_widget_enabled_dashboard';
   static const String keyEnabledHabitsToday = 'ceo_widget_enabled_habits_today';
-  static const String keyEnabledFocus = 'ceo_widget_enabled_focus';
   static const String keyEnabledBlackout = 'ceo_widget_enabled_blackout';
 
   static const String _keyTodoSmall = 'ceo_widget_todo_small';
@@ -650,12 +647,9 @@ class CeoHomeWidgetService {
   static const String _keyDashboardLarge = 'ceo_widget_dashboard_large';
   static const String _keyHabitsSmall = 'ceo_widget_habits_small';
   static const String _keyHabitsLarge = 'ceo_widget_habits_large';
-  static const String _keyFocusSmall = 'ceo_widget_focus_small';
-  static const String _keyFocusLarge = 'ceo_widget_focus_large';
   static const String _keyBlackoutSmall = 'ceo_widget_blackout_small';
   static const String _keyBlackoutLarge = 'ceo_widget_blackout_large';
 
-  static const String keyFocusDurationMinutes = 'ceo_widget_focus_duration';
   static const String keyBlackoutDurationMinutes =
       'ceo_widget_blackout_duration';
 
@@ -693,12 +687,15 @@ class CeoHomeWidgetService {
     }
   }
 
+  /// Re-renders every widget from the current data. [godUnlocked] is the plan:
+  /// without it the God widgets keep their place on the home screen but show
+  /// the reason they are locked, and nothing of the God modules is read.
   static Future<void> renderAndUpdateAll({
     required TaskProvider tasks,
     required HabitProvider habits,
     required LanguageProvider language,
+    required bool godUnlocked,
     CeoModeProvider? ceoMode,
-    FocusProvider? focus,
   }) async {
     await ensureInitialized();
 
@@ -720,12 +717,6 @@ class CeoHomeWidgetService {
           defaultValue: true,
         ) ??
         true;
-    final enabledFocus =
-        await HomeWidget.getWidgetData<bool>(
-          keyEnabledFocus,
-          defaultValue: false,
-        ) ??
-        false;
     final enabledBlackout =
         await HomeWidget.getWidgetData<bool>(
           keyEnabledBlackout,
@@ -733,7 +724,7 @@ class CeoHomeWidgetService {
         ) ??
         false;
 
-    await habits.loadWidgetCompletionsForLast7Days();
+    if (godUnlocked) await habits.loadWidgetCompletionsForLast7Days();
 
     final pendingTasks = tasks.tasks.where((t) => !t.completed).toList()
       ..sort((a, b) {
@@ -770,7 +761,7 @@ class CeoHomeWidgetService {
       HomeWidget.saveWidgetData<String>(keyDefaultMode, defaultMode),
     ];
 
-    if (enabledTodo) {
+    if (enabledTodo && godUnlocked) {
       futures.addAll([
         HomeWidget.saveWidgetData<int>(keyTodoRemaining, pendingTasks.length),
         HomeWidget.saveWidgetData<List<String>>(
@@ -798,6 +789,15 @@ class CeoHomeWidgetService {
           pixelRatio: 2,
         ),
       ]);
+    } else if (enabledTodo) {
+      futures.addAll(
+        _lockedGodCards(
+          language,
+          title: language.t('widget_mode_todo'),
+          small: _keyTodoSmall,
+          large: _keyTodoLarge,
+        ),
+      );
     } else {
       futures.addAll([
         HomeWidget.saveWidgetData<String>(_keyTodoSmall, null),
@@ -805,7 +805,7 @@ class CeoHomeWidgetService {
       ]);
     }
 
-    if (enabledDashboard) {
+    if (enabledDashboard && godUnlocked) {
       final progressDenom = totalTasks + totalHabits;
       final progress = progressDenom == 0
           ? 0.0
@@ -859,6 +859,15 @@ class CeoHomeWidgetService {
           pixelRatio: 2,
         ),
       ]);
+    } else if (enabledDashboard) {
+      futures.addAll(
+        _lockedGodCards(
+          language,
+          title: language.t('widget_mode_dashboard'),
+          small: _keyDashboardSmall,
+          large: _keyDashboardLarge,
+        ),
+      );
     } else {
       futures.addAll([
         HomeWidget.saveWidgetData<String>(_keyDashboardSmall, null),
@@ -866,7 +875,7 @@ class CeoHomeWidgetService {
       ]);
     }
 
-    if (enabledHabits) {
+    if (enabledHabits && godUnlocked) {
       final habitsTableHabits = todayHabits.take(4).toList();
       final habitsTableDays = habits.widgetLast7Days.take(7).toList();
       futures.addAll([
@@ -905,7 +914,7 @@ class CeoHomeWidgetService {
             lines: todayHabits
                 .map(
                   (habit) =>
-                      '${habits.isHabitCompletedToday(habit.id) ? 'Done' : 'Open'} ${habit.title}',
+                      '${habits.isHabitCompletedToday(habit.id) ? language.t('l16c_widget_done') : language.t('l16c_widget_open')} ${habit.title}',
                 )
                 .toList(),
             completedHabits: doneHabits,
@@ -928,6 +937,15 @@ class CeoHomeWidgetService {
           pixelRatio: 2,
         ),
       ]);
+    } else if (enabledHabits) {
+      futures.addAll(
+        _lockedGodCards(
+          language,
+          title: language.t('widget_mode_habits'),
+          small: _keyHabitsSmall,
+          large: _keyHabitsLarge,
+        ),
+      );
     } else {
       futures.addAll([
         HomeWidget.saveWidgetData<List<String>>(
@@ -942,45 +960,6 @@ class CeoHomeWidgetService {
         HomeWidget.saveWidgetData<int>(keyHabitsTableMore, 0),
         HomeWidget.saveWidgetData<String>(_keyHabitsSmall, null),
         HomeWidget.saveWidgetData<String>(_keyHabitsLarge, null),
-      ]);
-    }
-
-    if (enabledFocus) {
-      final focusDuration =
-          await HomeWidget.getWidgetData<int>(
-            keyFocusDurationMinutes,
-            defaultValue: 25,
-          ) ??
-          25;
-      final clampedDuration = focusDuration.clamp(5, 180);
-      futures.addAll([
-        HomeWidget.saveWidgetData<int>(
-          keyFocusDurationMinutes,
-          clampedDuration,
-        ),
-        HomeWidget.renderFlutterWidget(
-          FocusWidgetSquareView(
-            language: language,
-            durationMinutes: clampedDuration,
-          ),
-          key: _keyFocusSmall,
-          logicalSize: const Size(170, 170),
-          pixelRatio: 2,
-        ),
-        HomeWidget.renderFlutterWidget(
-          FocusWidgetRectangularView(
-            language: language,
-            durationMinutes: clampedDuration,
-          ),
-          key: _keyFocusLarge,
-          logicalSize: const Size(360, 180),
-          pixelRatio: 2,
-        ),
-      ]);
-    } else {
-      futures.addAll([
-        HomeWidget.saveWidgetData<String>(_keyFocusSmall, null),
-        HomeWidget.saveWidgetData<String>(_keyFocusLarge, null),
       ]);
     }
 
@@ -1068,6 +1047,32 @@ class CeoHomeWidgetService {
         name: 'CeoHomeWidgetProvider',
       );
     }
+  }
+
+  /// The God widgets while the plan does not open them: the same card, with the
+  /// reason in place of the content. Tapping it opens the route the widget
+  /// names, and the router sends a refused God route to the paywall.
+  static List<Future<dynamic>> _lockedGodCards(
+    LanguageProvider language, {
+    required String title,
+    required String small,
+    required String large,
+  }) {
+    final subtitle = language.t('widget_locked_god');
+    return [
+      HomeWidget.renderFlutterWidget(
+        _CeoWidgetCard(title: title, subtitle: subtitle),
+        key: small,
+        logicalSize: const Size(170, 170),
+        pixelRatio: 2,
+      ),
+      HomeWidget.renderFlutterWidget(
+        _CeoWidgetCard(title: title, subtitle: subtitle, large: true),
+        key: large,
+        logicalSize: const Size(360, 180),
+        pixelRatio: 2,
+      ),
+    ];
   }
 
   static String imageKeyFor(CeoWidgetMode mode, {required bool large}) {

@@ -2,13 +2,10 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/advanced_stats_models.dart';
-import '../models/block_list_model.dart';
 import '../models/stats_event_models.dart';
 import '../repositories/advanced_stats_repository.dart';
 import '../repositories/ceo_mode_repository.dart';
-import '../repositories/family_time_repository.dart';
 import '../repositories/feature_repository.dart';
-import '../repositories/focus_repository.dart';
 import '../repositories/habit_repository.dart';
 import '../repositories/settings_repository.dart';
 import '../repositories/task_repository.dart';
@@ -67,8 +64,6 @@ class DatabaseDebugService {
     FeatureRepository? featureRepository,
     TaskRepository? taskRepository,
     HabitRepository? habitRepository,
-    FocusRepository? focusRepository,
-    FamilyTimeRepository? familyTimeRepository,
     AdvancedStatsRepository? advancedStatsRepository,
     CeoModeRepository? ceoModeRepository,
   }) : _supabaseService = supabaseService ?? SupabaseService(),
@@ -77,8 +72,6 @@ class DatabaseDebugService {
        _featureRepository = featureRepository ?? FeatureRepository(),
        _taskRepository = taskRepository ?? TaskRepository(),
        _habitRepository = habitRepository ?? HabitRepository(),
-       _focusRepository = focusRepository ?? FocusRepository(),
-       _familyTimeRepository = familyTimeRepository ?? FamilyTimeRepository(),
        _advancedStatsRepository =
            advancedStatsRepository ?? AdvancedStatsRepository(),
        _ceoModeRepository = ceoModeRepository ?? CeoModeRepository();
@@ -89,8 +82,6 @@ class DatabaseDebugService {
   final FeatureRepository _featureRepository;
   final TaskRepository _taskRepository;
   final HabitRepository _habitRepository;
-  final FocusRepository _focusRepository;
-  final FamilyTimeRepository _familyTimeRepository;
   final AdvancedStatsRepository _advancedStatsRepository;
   final CeoModeRepository _ceoModeRepository;
 
@@ -131,19 +122,9 @@ class DatabaseDebugService {
       description: 'Blocked apps, blocked sites, rest periods, weekly contract.',
     ),
     DatabaseDebugTestCase(
-      id: 'focus_systems',
-      title: 'Focus systems',
-      description: 'Block lists and focus session logging.',
-    ),
-    DatabaseDebugTestCase(
       id: 'ceo_mode',
       title: 'Blackout Mode sessions',
       description: 'Creates and closes Blackout mode sessions.',
-    ),
-    DatabaseDebugTestCase(
-      id: 'family_time',
-      title: 'Family Time',
-      description: 'Group, sanction, blocked items and session lifecycle.',
     ),
     DatabaseDebugTestCase(
       id: 'advanced_stats',
@@ -185,14 +166,8 @@ class DatabaseDebugService {
         case 'screen_time_controls':
           await _testScreenTimeControls();
           break;
-        case 'focus_systems':
-          await _testFocusSystems();
-          break;
         case 'ceo_mode':
           await _testCeoModeSessions();
-          break;
-        case 'family_time':
-          await _testFamilyTime();
           break;
         case 'advanced_stats':
           await _testAdvancedStats();
@@ -558,56 +533,6 @@ class DatabaseDebugService {
     }
   }
 
-  Future<void> _testFocusSystems() async {
-    final marker = _marker('focus');
-    final blockListId = 'debug-$marker';
-    try {
-      await _focusRepository.saveBlockList(
-        BlockList(
-          id: blockListId,
-          name: marker,
-          blockedPackageNames: const ['com.example.debug'],
-          blockedCategories: const ['social'],
-        ),
-      );
-      await _focusRepository.updateActiveBlockList(blockListId);
-      final blockLists = await _focusRepository.getBlockLists();
-      final list = blockLists.cast<dynamic>().firstWhere(
-        (item) => item.id == blockListId,
-        orElse: () => null,
-      );
-      _ensure(list != null, 'Block list write did not round-trip.');
-      _ensure(list.isActive == true, 'Active block list update failed.');
-
-      final endTime = DateTime.now();
-      final startTime = endTime.subtract(const Duration(minutes: 25));
-      await _focusRepository.logFocusSession(
-        startTime: startTime,
-        endTime: endTime,
-        durationMinutes: 25,
-        blockListId: blockListId,
-        completed: true,
-      );
-      final sessions = await _focusRepository.getRecentSessions();
-      final session = sessions.firstWhere(
-        (item) => item['block_list_id'] == blockListId,
-        orElse: () => <String, dynamic>{},
-      );
-      _ensure(session.isNotEmpty, 'Focus session write did not round-trip.');
-    } finally {
-      await _client
-          .from('focus_sessions')
-          .delete()
-          .eq('created_by', _userId)
-          .eq('block_list_id', blockListId);
-      await _client
-          .from('block_lists')
-          .delete()
-          .eq('id', blockListId)
-          .eq('created_by', _userId);
-    }
-  }
-
   Future<void> _testCeoModeSessions() async {
     String? sessionId;
     try {
@@ -622,10 +547,11 @@ class DatabaseDebugService {
       await _ceoModeRepository.endSession(
         sessionId: createdSessionId,
         endTime: DateTime.now().add(const Duration(minutes: 30)),
+        completed: true,
       );
       final row = await _client
           .from('ceo_mode_sessions')
-          .select('active, end_time')
+          .select('active, end_time, completed')
           .eq('id', createdSessionId)
           .eq('created_by', _userId)
           .maybeSingle();
@@ -642,86 +568,6 @@ class DatabaseDebugService {
             .delete()
             .eq('id', sessionId)
             .eq('created_by', _userId);
-      }
-    }
-  }
-
-  Future<void> _testFamilyTime() async {
-    final marker = _marker('family');
-    String? groupId;
-    String? sessionId;
-    try {
-      final group = await _familyTimeRepository.createGroup(marker);
-      _ensure(group != null, 'Family Time group create returned null.');
-      final createdGroup = group!;
-      final createdGroupId = createdGroup.id;
-      groupId = createdGroupId;
-
-      final sanctionSaved = await _familyTimeRepository.updateGroupSanction(
-        groupId: createdGroupId,
-        sanctionText: 'Debug sanction',
-      );
-      _ensure(sanctionSaved, 'Family Time sanction update failed.');
-
-      final appAdded = await _familyTimeRepository.addBlockedApp(
-        groupId: createdGroupId,
-        appName: 'Debug App',
-      );
-      final siteAdded = await _familyTimeRepository.addBlockedSite(
-        groupId: createdGroupId,
-        domain: 'debug.family',
-      );
-      _ensure(appAdded && siteAdded, 'Family Time blocked items write failed.');
-
-      final session = await _familyTimeRepository.startSession(
-        groupId: createdGroupId,
-        durationMinutes: 15,
-      );
-      _ensure(session != null, 'Family Time session create returned null.');
-      final createdSession = session!;
-      final createdFamilySessionId = createdSession.id;
-      sessionId = createdFamilySessionId;
-
-      final accepted = await _familyTimeRepository.acceptSession(
-        sessionId: createdFamilySessionId,
-        groupId: createdGroupId,
-      );
-      _ensure(accepted, 'Family Time session accept failed.');
-
-      final latest = await _familyTimeRepository.getLatestSession(createdGroupId);
-      _ensure(latest != null, 'Family Time latest session read failed.');
-    } finally {
-      if (sessionId != null) {
-        await _client
-            .from('family_time_session_events')
-            .delete()
-            .eq('session_id', sessionId);
-        await _client
-            .from('family_time_session_participants')
-            .delete()
-            .eq('session_id', sessionId);
-        await _client
-            .from('family_time_sessions')
-            .delete()
-            .eq('id', sessionId);
-      }
-      if (groupId != null) {
-        await _client
-            .from('family_time_blocked_apps')
-            .delete()
-            .eq('group_id', groupId);
-        await _client
-            .from('family_time_blocked_sites')
-            .delete()
-            .eq('group_id', groupId);
-        await _client
-            .from('family_time_members')
-            .delete()
-            .eq('group_id', groupId);
-        await _client
-            .from('family_time_groups')
-            .delete()
-            .eq('id', groupId);
       }
     }
   }

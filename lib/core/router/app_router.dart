@@ -1,33 +1,34 @@
-import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
+import '../access/entitlement_controller.dart';
+import '../access/paid_feature.dart';
+import '../access/paywall_launcher.dart';
 import '../providers/auth_provider.dart';
 import '../providers/ceo_mode_provider.dart';
-import '../providers/focus_provider.dart';
 import '../config/apple_review_compliance.dart';
+import '../config/debug_tools.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
-import '../../features/auth/email_sent_screen.dart';
+import '../../features/auth/pending_signup_store.dart';
+import '../../features/auth/signup_code_screen.dart';
 import '../../features/auth/login_screen.dart';
 import '../../features/auth/signup_screen.dart';
 import '../../features/tasks/tasks_screen.dart';
 import '../../features/habits/habits_screen.dart';
-import '../../features/habits/habit_completion_page.dart';
-import '../../features/focus/focus_screen.dart';
 import '../../features/ceo_mode/ceo_mode_screen.dart';
 import '../../features/calendar/calendar_screen.dart';
-import '../../features/auth/onboarding_screen.dart';
 import '../../features/control_center_setup/control_center_setup_screen.dart';
-import '../../features/home/home_screen.dart';
-import '../../features/home/stats_screen.dart';
-import '../../features/launcher/launcher_screen.dart';
+import '../../features/first_run/first_run_page.dart';
+import '../../features/first_run/rank_unlock_gate.dart';
+import '../../features/home/home_entry.dart';
+import '../../features/home/home_landing_duties.dart';
 import '../../features/debug/database_debug_screen.dart';
-import '../../features/debug/blocking_debug_screen.dart';
 import '../../features/debug/theme_preview_screen.dart';
+import '../../features/debug/notifications_debug_screen.dart';
 import '../../features/debug/widget_gallery_screen.dart';
 import '../../features/dashboard/dashboard_screen.dart';
 import '../../features/profile/profile_screen.dart';
@@ -36,22 +37,26 @@ import '../../features/leaderboard/leaderboard_screen.dart';
 import '../../features/rank/rank_screen.dart';
 import '../../features/legacy/notes_screen.dart';
 import '../../features/legacy/win_streak_screen.dart';
-import '../../features/legacy/rewards_screen.dart';
 import '../../features/legacy/screen_time_screen.dart';
 import '../../features/widget_configuration/widget_configuration_screen.dart';
 import '../../features/premium/upgrade_screen.dart';
 import '../../features/screen_time_manager/screen_time_manager_screen.dart';
 import '../../features/screen_time_manager/blocking_screen.dart';
-import '../../features/screen_time_manager/family_time_screen.dart';
-import '../../features/screen_time_setup/screen_time_setup_screen.dart';
 import '../../features/legacy/event_types_screen.dart';
-import '../../features/legacy/biannual_report_screen.dart';
-import '../../features/legacy/app_modules_screen.dart';
-import '../../features/setup/setup_gate_screen.dart';
 import '../../features/setup/setup_flow_screen.dart';
-import '../../core/models/habit_models.dart';
-import '../models/task_models.dart';
-import '../providers/task_provider.dart';
+import '../../features/insights/ui/insights_screen.dart';
+
+/// The God-only routes and the feature each one stands for. Whatever leads
+/// here (a link, a deep link, a notification, a widget) without the plan goes
+/// to /home with the paywall open on that feature. This is the one table.
+const Map<String, PaidFeature> requiredFeatureForPath = {
+  '/tasks': PaidFeature.tasks,
+  '/habits': PaidFeature.habits,
+  '/calendar': PaidFeature.schedule,
+  '/event-types': PaidFeature.schedule,
+  '/notes': PaidFeature.notes,
+  '/dashboard': PaidFeature.dashboard,
+};
 
 /// App router — AdaptiveApp.router with AdaptiveBottomNavigationBar shell.
 class AppRouter {
@@ -67,18 +72,17 @@ class AppRouter {
       debugLogDiagnostics: false,
       routes: [
         GoRoute(
-          path: '/setup-gate',
-          builder: (context, state) => const SetupGateScreen(),
-        ),
-        GoRoute(
           path: '/setup',
           builder: (context, state) => const SetupFlowScreen(),
         ),
-        GoRoute(
-          path: '/screen-time-setup',
-          builder: (context, state) => const ScreenTimeSetupScreen(),
-        ),
         // ── Auth ──
+        // The intro is the first step of the setup now, not a screen before
+        // it, so this address only forwards. Kept because the redirect below,
+        // deep links and older sessions still name it.
+        GoRoute(
+          path: '/welcome',
+          redirect: (context, state) => '/control-center-setup',
+        ),
         GoRoute(
           path: '/login',
           builder: (context, state) => const LoginScreen(),
@@ -88,20 +92,22 @@ class AppRouter {
           builder: (context, state) => const SignupScreen(),
         ),
         GoRoute(
-          path: '/signup-email-sent',
+          path: '/signup-code',
           builder: (context, state) {
-            final email = (state.extra is String)
+            final passed = (state.extra is String)
                 ? state.extra as String
                 : (state.uri.queryParameters['email'] ?? '');
-            return EmailSentScreen(email: email);
+            // `extra` lives in memory only: after an app death it is gone and
+            // the screen would not know whose account it is confirming. The
+            // address written at sign-up is the fallback.
+            final email = passed.trim().isNotEmpty
+                ? passed.trim()
+                : (PendingSignupStore.current?.email ?? '');
+            return SignupCodeScreen(email: email);
           },
         ),
 
         // ── Onboarding ──
-        GoRoute(
-          path: '/onboarding',
-          builder: (context, state) => const OnboardingScreen(),
-        ),
         GoRoute(
           path: '/control-center-setup',
           builder: (context, state) {
@@ -110,38 +116,43 @@ class AppRouter {
           },
         ),
         GoRoute(
-          path: '/launcher',
-          builder: (context, state) => const LauncherScreen(),
-        ),
-        GoRoute(
-          path: '/launcher/block',
-          builder: (context, state) {
-            final payload = state.extra as LauncherBlockPayload;
-            return LauncherBlockScreen(payload: payload);
-          },
-        ),
-        GoRoute(
           path: '/screen-time-manager/blocking',
           builder: (context, state) => const BlockingScreen(),
         ),
 
-        // ── Habit Completion (Full Screen) ──
-        GoRoute(
-          path: '/habits/complete',
-          builder: (context, state) {
-            final habit = state.extra as Habit;
-            return HabitCompletionPage(habit: habit);
-          },
-        ),
-
         // ── Main App Shell ──
         ShellRoute(
-          builder: (context, state, child) => _AppShell(child: child),
+          // No transition on the shell itself.
+          //
+          // Left to `builder`, go_router wraps the shell in the platform's
+          // page — on iOS, a slide. For the duration of that slide the
+          // outgoing shell and the incoming one are both mounted, and
+          // go_router hands both their navigator the *same* key
+          // (`GlobalObjectKey(navigatorKey.hashCode)`). Flutter resolves the
+          // clash by moving the navigator to the newcomer, which leaves the
+          // departing shell's Stack holding a child that is no longer there —
+          // "parts of the widget tree being truncated unexpectedly". In debug
+          // that is a loud error; in release it is a screen that quietly stops
+          // refreshing, a back that skips, state surviving across screens.
+          //
+          // Cutting the transition removes the window in which two shells
+          // exist. It also matches what the shell already does inside itself:
+          // every route below uses NoTransitionPage.
+          pageBuilder: (context, state, child) =>
+              NoTransitionPage(child: _AppShell(child: child)),
           routes: [
             GoRoute(
               path: '/home',
-              pageBuilder: (context, state) =>
-                  const NoTransitionPage(child: HomeScreen()),
+              pageBuilder: (context, state) => NoTransitionPage(
+                child: HomeLandingDuties(
+                  child: _OpenPaywallFor(
+                    feature: _refusedFeature(
+                      state.uri.queryParameters['paywall'],
+                    ),
+                    child: const HomeEntry(),
+                  ),
+                ),
+              ),
             ),
             GoRoute(
               path: '/tasks',
@@ -159,21 +170,15 @@ class AppRouter {
                   const NoTransitionPage(child: CalendarScreen()),
             ),
             GoRoute(
-              path: '/focus',
-              pageBuilder: (context, state) =>
-                  const NoTransitionPage(child: FocusScreen()),
-            ),
-            GoRoute(
               path: '/ceo-mode',
               pageBuilder: (context, state) =>
                   const NoTransitionPage(child: CeoModeScreen()),
             ),
-            if (AppleReviewCompliance.allowAdvancedStats)
-              GoRoute(
-                path: '/stats',
-                pageBuilder: (context, state) =>
-                    const NoTransitionPage(child: StatsScreen()),
-              ),
+            GoRoute(
+              path: '/insights',
+              pageBuilder: (context, state) =>
+                  const NoTransitionPage(child: InsightsScreen()),
+            ),
             GoRoute(
               path: '/dashboard',
               pageBuilder: (context, state) =>
@@ -184,29 +189,35 @@ class AppRouter {
               pageBuilder: (context, state) =>
                   const NoTransitionPage(child: SettingsScreen()),
             ),
-            if (kDebugMode)
+            if (kDebugToolsEnabled)
               GoRoute(
                 path: '/debug/database',
                 pageBuilder: (context, state) =>
                     const NoTransitionPage(child: DatabaseDebugScreen()),
               ),
-            if (kDebugMode)
-              GoRoute(
-                path: '/debug/blocking',
-                pageBuilder: (context, state) =>
-                    const NoTransitionPage(child: BlockingDebugScreen()),
-              ),
-            if (kDebugMode)
+            if (kDebugToolsEnabled)
               GoRoute(
                 path: '/debug/themes',
                 pageBuilder: (context, state) =>
                     const NoTransitionPage(child: ThemePreviewScreen()),
               ),
-            if (kDebugMode)
+            if (kDebugToolsEnabled)
               GoRoute(
                 path: '/debug/widgets',
                 pageBuilder: (context, state) =>
                     const NoTransitionPage(child: WidgetGalleryScreen()),
+              ),
+            // Same gate as the other diagnostic screens, deliberately: an
+            // Xcode Archive does not apply --dart-define, so the submitted
+            // build never sets DEBUG_TOOLS and never compiles this in. A
+            // release build made for testing does — which is the only place
+            // notification delivery can be observed for real.
+            if (kDebugToolsEnabled)
+              GoRoute(
+                path: '/debug/notifications',
+                pageBuilder: (context, state) => const NoTransitionPage(
+                  child: NotificationsDebugScreen(),
+                ),
               ),
             GoRoute(
               path: '/profile',
@@ -245,11 +256,6 @@ class AppRouter {
                   const NoTransitionPage(child: WinStreakScreen()),
             ),
             GoRoute(
-              path: '/rewards',
-              pageBuilder: (context, state) =>
-                  const NoTransitionPage(child: RewardsScreen()),
-            ),
-            GoRoute(
               path: '/screen-time',
               pageBuilder: (context, state) => NoTransitionPage(
                 child: ScreenTimeScreen(
@@ -262,26 +268,10 @@ class AppRouter {
               pageBuilder: (context, state) =>
                   const NoTransitionPage(child: ScreenTimeManagerScreen()),
             ),
-            if (AppleReviewCompliance.allowSocialScreenTimeSurfaces)
-              GoRoute(
-                path: '/family-time',
-                pageBuilder: (context, state) =>
-                    const NoTransitionPage(child: FamilyTimeScreen()),
-              ),
             GoRoute(
               path: '/event-types',
               pageBuilder: (context, state) =>
                   const NoTransitionPage(child: EventTypesScreen()),
-            ),
-            GoRoute(
-              path: '/biannual-report',
-              pageBuilder: (context, state) =>
-                  const NoTransitionPage(child: BiannualReportScreen()),
-            ),
-            GoRoute(
-              path: '/app-modules',
-              pageBuilder: (context, state) =>
-                  const NoTransitionPage(child: AppModulesScreen()),
             ),
           ],
         ),
@@ -291,56 +281,163 @@ class AppRouter {
         final loggingIn =
             state.matchedLocation == '/login' ||
             state.matchedLocation == '/signup' ||
-            state.matchedLocation == '/signup-email-sent';
-        final onboarding = state.matchedLocation == '/onboarding';
+            state.matchedLocation == '/signup-code' ||
+            state.matchedLocation == '/welcome';
+        // Everywhere someone without an account is allowed to be.
+        //
+        // Wider than the auth pages, and deliberately a *separate* set from
+        // `loggingIn`: onboarding now builds the control centre before asking
+        // for an account, so /control-center-setup has to be reachable with no
+        // session. It must not join `loggingIn` though — that set also drives
+        // the signed-in branch below, which sends people *to*
+        // /control-center-setup, and a location that both redirects away from
+        // itself and towards itself is a loop.
         final setupFlow = state.matchedLocation == '/setup';
-        final setupGate = state.matchedLocation == '/setup-gate';
         final setupOrigin = state.uri.queryParameters['origin'];
+        // The Android explanation the onboarding asks for before the account
+        // exists (D16). It is let through by its origin only, and its way back
+        // is the caller's: the config, never /welcome, so no loop.
+        final onboardingAccess =
+            isAndroid && setupFlow && setupOrigin == 'onboarding';
+        final beforeAccount =
+            loggingIn ||
+            state.matchedLocation == '/control-center-setup' ||
+            onboardingAccess;
 
-        // 1. If not logged in and not on auth pages, go to signup (default entry)
+        // 1. If not logged in and nowhere they are allowed to be, go through
+        //    the welcome intro first — the default entry point for a brand-new
+        //    session, which now runs straight into building the control centre.
         if (!auth.isAuthenticated) {
-          if (!loggingIn && !onboarding) {
-            return '/signup';
+          if (!beforeAccount) {
+            // Unless an account is already created and only waiting on its
+            // code. Sending that user back through the intro invites them to
+            // sign up a second time for an address that is already taken —
+            // the confirmation screen is where they left off, and it can both
+            // resend the code and let them correct the address.
+            return PendingSignupStore.current != null
+                ? '/signup-code'
+                : '/welcome';
           }
           return null;
         }
 
-        // 2. If logged in and on an auth landing page, route by intent:
-        //    - Coming from /signup, /signup-email-sent, or legacy onboarding
-        //      → first-time user, send through /control-center-setup so they
-        //        configure the app.
-        //    - Coming from /login → returning user, jump straight to /home.
-        //    - EXCEPTION: a returning user that already completed setup on
-        //      this device (e.g. tapping "Sign in with Apple" on the /signup
-        //      screen because /signup is the default landing) must go to
-        //      /home, not setup. We detect this via auth.hasCompletedSetup,
-        //      which AuthProvider keeps fresh from SharedPreferences.
-        if (auth.isAuthenticated && (loggingIn || onboarding)) {
-          final fromSignup =
-              state.matchedLocation == '/signup' ||
-              state.matchedLocation == '/signup-email-sent' ||
-              onboarding;
-          if (fromSignup && !auth.hasCompletedSetup) {
-            return '/control-center-setup';
-          }
+        // 2. Onboarding is over for anyone who has an account. Absolutely.
+        //
+        //    Stated here, once, rather than defended path by path. Sign-up and
+        //    sign-in both come *after* onboarding now, so neither can lead back
+        //    into it — and every attempt to enforce that at the far end of each
+        //    route missed one. The menu itself was still pushing setup whenever
+        //    an account had no local configuration, which on a fresh install is
+        //    every returning user.
+        //
+        //    The one exception is deliberate: rebuilding the control centre
+        //    from the profile, which asks for it by name.
+        if (auth.isAuthenticated &&
+            state.matchedLocation == '/control-center-setup' &&
+            state.uri.queryParameters['edit'] != 'true') {
           return '/home';
         }
 
-        if (auth.isAuthenticated && (setupFlow || setupGate)) {
+        // 3. Signed in and standing on an auth page: the menu, always.
+        //
+        //    This branch used to consult the setup flag and send anyone it
+        //    called unconfigured back through /control-center-setup. That made
+        //    sense when setup came *after* the account. It no longer can:
+        //    onboarding builds the control centre first and asks for the
+        //    account last, so by the time anybody reaches an auth page one of
+        //    two things is true. Either they have just finished onboarding and
+        //    are signing up — their centre is built and waiting to be attached
+        //    — or they took the "already have an account" shortcut, which
+        //    exists precisely to skip onboarding and land on the menu they
+        //    already own.
+        //
+        //    Neither wants to be walked through setup, and the flag cannot tell
+        //    them apart from someone genuinely new — it only ever said "this
+        //    account has no configuration on the server", which is also true of
+        //    every account whose first write has not landed yet.
+        if (auth.isAuthenticated && loggingIn) {
+          return '/home';
+        }
+
+        if (auth.isAuthenticated && setupFlow) {
           if (!isAndroid) {
             return '/home';
           }
-          if (setupFlow && setupOrigin != 'screen-time') {
+          // Only the places that need the explanation before Settings may open
+          // it: the first screen-time block, the start of a Blackout, and the
+          // onboarding's access step.
+          if (setupOrigin != 'screen-time' &&
+              setupOrigin != 'blackout' &&
+              setupOrigin != 'onboarding') {
             return '/home';
           }
           return null;
+        }
+
+        // A God route the plan does not open. Decided only once the plan is
+        // known: until then the route is left alone, and the plan arriving
+        // re-runs this redirect (refreshListenable below).
+        final feature = requiredFeatureForPath[state.matchedLocation];
+        if (feature != null) {
+          final access = context.read<EntitlementController>();
+          if (access.isResolved && !access.can(feature)) {
+            return '/home?paywall=${feature.name}';
+          }
         }
 
         return null;
       },
-      refreshListenable: context.read<AuthProvider>(),
+      refreshListenable: Listenable.merge([
+        context.read<AuthProvider>(),
+        context.read<EntitlementController>(),
+      ]),
     );
   }
+
+  /// The feature a redirect named in `/home?paywall=`, if any and if it is one
+  /// this build knows.
+  static PaidFeature? _refusedFeature(String? name) =>
+      name == null ? null : PaidFeature.values.asNameMap()[name];
+}
+
+/// Opens the paywall for the feature a redirect refused, once the home it was
+/// sent to is on screen. Only while the plan still refuses it: the plan may
+/// have arrived in the meantime.
+class _OpenPaywallFor extends StatefulWidget {
+  const _OpenPaywallFor({required this.feature, required this.child});
+
+  final PaidFeature? feature;
+  final Widget child;
+
+  @override
+  State<_OpenPaywallFor> createState() => _OpenPaywallForState();
+}
+
+class _OpenPaywallForState extends State<_OpenPaywallFor> {
+  @override
+  void initState() {
+    super.initState();
+    _openIfRefused();
+  }
+
+  @override
+  void didUpdateWidget(covariant _OpenPaywallFor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.feature != oldWidget.feature) _openIfRefused();
+  }
+
+  void _openIfRefused() {
+    final feature = widget.feature;
+    if (feature == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final access = context.read<EntitlementController>();
+      if (!access.can(feature)) showPaywall(context, feature: feature);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _GlobalAtmosphereLayer extends StatelessWidget {
@@ -421,179 +518,26 @@ class _GlobalNoisePainter extends CustomPainter {
   bool shouldRepaint(covariant _GlobalNoisePainter oldDelegate) => false;
 }
 
-/// App shell containing the global focus bar.
-class _AppShell extends StatefulWidget {
+/// App shell: the global layers that sit over every screen.
+class _AppShell extends StatelessWidget {
   final Widget child;
   const _AppShell({required this.child});
 
   @override
-  State<_AppShell> createState() => _AppShellState();
-}
-
-class _AppShellState extends State<_AppShell> {
-  Timer? _focusPlanTimer;
-  DateTime _lastEventsRefresh = DateTime.fromMillisecondsSinceEpoch(0);
-  bool _focusPlanTickRunning = false;
-  final Set<String> _warnedPlanKeys = <String>{};
-  final Set<String> _startedPlanKeys = <String>{};
-  String _lastNativeScheduleSignature = '';
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _runFocusPlanTick();
-      _focusPlanTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-        _runFocusPlanTick();
-      });
-    });
-  }
-
-  @override
-  void dispose() {
-    _focusPlanTimer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _syncNativePlannedSessionsIfNeeded(
-    FocusProvider focusProvider,
-    List<CalendarEvent> events,
-  ) async {
-    final focusEvents = events
-        .where(
-          (event) => (event.sourceType ?? '').toLowerCase() == 'focus_plan',
-        )
-        .where((event) => event.eventDate != null && event.eventTime != null)
-        .toList();
-
-    final signature = focusEvents
-        .map(
-          (event) =>
-              '${event.id}|${event.eventDate}|${event.eventTime}|${event.durationMinutes}|${event.recurrenceRule}',
-        )
-        .join('||');
-
-    if (signature == _lastNativeScheduleSignature) return;
-    _lastNativeScheduleSignature = signature;
-    await focusProvider.syncPlannedFocusSessions(focusEvents);
-  }
-
-  Future<void> _runFocusPlanTick() async {
-    if (!mounted || _focusPlanTickRunning) return;
-    _focusPlanTickRunning = true;
-    try {
-      final now = DateTime.now();
-      final taskProvider = context.read<TaskProvider>();
-      final focusProvider = context.read<FocusProvider>();
-
-      if (now.difference(_lastEventsRefresh) > const Duration(minutes: 5)) {
-        await taskProvider.loadEvents();
-        _lastEventsRefresh = now;
-      }
-
-      await _syncNativePlannedSessionsIfNeeded(
-        focusProvider,
-        taskProvider.events,
-      );
-
-      for (final event in taskProvider.events) {
-        final source = (event.sourceType ?? '').trim().toLowerCase();
-        if (source != 'focus_plan') continue;
-        final eventDate = event.eventDate;
-        final eventTime = event.eventTime;
-        if (eventDate == null || eventTime == null) continue;
-
-        final scheduled = _parseDateTime(eventDate, eventTime);
-        if (scheduled == null) continue;
-        final key = '${event.id}|${scheduled.toIso8601String()}';
-
-        if (now.isAfter(scheduled.subtract(const Duration(minutes: 5))) &&
-            now.isBefore(scheduled) &&
-            !_warnedPlanKeys.contains(key)) {
-          _warnedPlanKeys.add(key);
-          _showPlanReminderSnackBar();
-        }
-
-        if (!now.isBefore(scheduled) &&
-            now.isBefore(scheduled.add(const Duration(minutes: 2))) &&
-            !_startedPlanKeys.contains(key) &&
-            focusProvider.state == FocusState.idle) {
-          final duration = (event.durationMinutes ?? 45).clamp(5, 180);
-          focusProvider.focusDurationMinutes = duration;
-          final started = await focusProvider.startFocus();
-          if (started) {
-            _startedPlanKeys.add(key);
-            _showFocusStartedSnackBar(duration);
-          }
-        }
-      }
-
-      _trimPlanMemory(now);
-    } catch (_) {
-      // Keep shell resilient; scheduler must never crash UI.
-    } finally {
-      _focusPlanTickRunning = false;
-    }
-  }
-
-  DateTime? _parseDateTime(String rawDate, String rawTime) {
-    final date = DateTime.tryParse(rawDate);
-    if (date == null) return null;
-    final parts = rawTime.split(':');
-    if (parts.length < 2) return null;
-    final hour = int.tryParse(parts[0]);
-    final minute = int.tryParse(parts[1]);
-    if (hour == null || minute == null) return null;
-    return DateTime(date.year, date.month, date.day, hour, minute);
-  }
-
-  void _trimPlanMemory(DateTime now) {
-    final stalePrefix = now.subtract(const Duration(days: 3)).toIso8601String();
-    _warnedPlanKeys.removeWhere((key) {
-      final split = key.split('|');
-      if (split.length < 2) return true;
-      return split.last.compareTo(stalePrefix) < 0;
-    });
-    _startedPlanKeys.removeWhere((key) {
-      final split = key.split('|');
-      if (split.length < 2) return true;
-      return split.last.compareTo(stalePrefix) < 0;
-    });
-  }
-
-  void _showPlanReminderSnackBar() {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 3),
-        content: const Text(
-          'Focus mode will start automatically in 5 minutes.',
-        ),
-      ),
-    );
-  }
-
-  void _showFocusStartedSnackBar(int duration) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 3),
-        content: Text('Planned focus started ($duration min).'),
-      ),
-    );
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final location = GoRouterState.of(context).matchedLocation;
+    // The actual current location (top of the navigation stack, including
+    // imperatively pushed routes) rather than matchedLocation, which reflects
+    // only the shell's declarative route. The Blackout lock below reads it to
+    // know whether it is already on /ceo-mode.
+    final location = GoRouter.of(
+      context,
+    ).routeInformationProvider.value.uri.path;
 
     return Scaffold(
       backgroundColor: AppColors.background,
       body: Stack(
         children: [
-          widget.child,
+          child,
           const Positioned.fill(
             child: IgnorePointer(child: _GlobalAtmosphereLayer()),
           ),
@@ -605,90 +549,18 @@ class _AppShellState extends State<_AppShell> {
               ),
             ),
           ),
-          // Global Focus Bar
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 16,
-            child: Consumer<FocusProvider>(
-              builder: (context, focus, _) {
-                // Keep a single indicator on Home and Focus screens.
-                if (location == '/focus' || location == '/home') {
-                  return const SizedBox.shrink();
-                }
-
-                // Show if a session is active
-                if (focus.state != FocusState.idle) {
-                  return GestureDetector(
-                    onTap: () => context.go('/focus'),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.backgroundLight.withValues(
-                              alpha: 0.8,
-                            ),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: AppColors.primaryOrange.withValues(
-                                alpha: 0.3,
-                              ),
-                              width: 0.5,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                CupertinoIcons.timer,
-                                color: AppColors.primaryOrange,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      focus.stateLabel.toUpperCase(),
-                                      style: AppTypography.mono.copyWith(
-                                        fontSize: 10,
-                                        color: AppColors.primaryOrange,
-                                      ),
-                                    ),
-                                    Text(
-                                      focus.timerDisplay,
-                                      style: AppTypography.timer.copyWith(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              CircularProgressIndicator(
-                                value: focus.progress,
-                                strokeWidth: 3,
-                                color: AppColors.primaryOrange,
-                                backgroundColor: AppColors.glassBorder,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }
-                return const SizedBox.shrink();
-              },
-            ),
-          ),
+          // First-run checklist. Lives in the shell, over the product, so the
+          // user keeps the menu and the screen they are learning to use — a
+          // full page here would turn the guide back into a tunnel.
+          // Filled, not pinned to the bottom edge: the panel positions itself
+          // inside this box now that it can be dragged, and a Stack whose only
+          // child is positioned collapses to nothing — which is why the panel
+          // came up squashed. It stays click-through outside the panel.
+          const Positioned.fill(child: FirstRunPage()),
+          // The Bronze pack. Full-screen and above the checklist, because it is
+          // a moment rather than a companion — and independent of the guide, so
+          // a user who adds Screen Time months later still earns it.
+          const Positioned.fill(child: RankUnlockGate()),
           Positioned.fill(
             child: Consumer<CeoModeProvider>(
               builder: (context, ceo, _) {

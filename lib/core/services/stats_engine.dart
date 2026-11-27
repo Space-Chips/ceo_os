@@ -100,40 +100,6 @@ class StatsEngine {
     );
   }
 
-  Future<void> recordFocusSessionStarted({
-    required int plannedDurationMinutes,
-    String? linkedTaskId,
-  }) {
-    return trackEvent(
-      StatsEventType.focusSessionStarted,
-      payload: {
-        'planned_duration_minutes': plannedDurationMinutes,
-        if (linkedTaskId != null && linkedTaskId.trim().isNotEmpty)
-          'linked_task_id': linkedTaskId.trim(),
-      },
-    );
-  }
-
-  Future<void> recordFocusSessionCompleted({
-    required int durationMinutes,
-    String? linkedTaskId,
-  }) {
-    return trackEvent(
-      StatsEventType.focusSessionCompleted,
-      payload: {
-        'duration_minutes': durationMinutes,
-        if (linkedTaskId != null && linkedTaskId.trim().isNotEmpty)
-          'linked_task_id': linkedTaskId.trim(),
-      },
-    );
-  }
-
-  Future<void> recordFocusSessionBroken({required int elapsedMinutes}) {
-    return trackEvent(
-      StatsEventType.focusSessionBroken,
-      payload: {'elapsed_minutes': elapsedMinutes},
-    );
-  }
 
   Future<void> recordCeoSessionStarted({required int plannedDurationMinutes}) {
     return trackEvent(
@@ -513,6 +479,7 @@ class StatsEngine {
         ? habitsCompleted + habitsMissed
         : habitsPlanned;
     final habitRate = planned == 0 ? 0.0 : habitsCompleted / planned;
+    final sessionsCompleted = focusCompleted + ceoCompleted;
     final deepWorkMinutes = focusMinutes + ceoMinutes;
     final timeRecovered = blocked * 5;
     final score = _clampScore(
@@ -530,16 +497,18 @@ class StatsEngine {
       date: day,
       attentionScore: score,
       fullDisciplineQualifiedDay:
-          score >= 75 && focusCompleted > 0 && habitRate >= 0.8,
+          score >= 75 && sessionsCompleted > 0 && habitRate >= 0.8,
       habitStreakValue: habitRate >= 0.8 && planned > 0 ? 1 : 0,
-      focusSessionsCompleted: focusCompleted,
+      // Focus and Blackout summed: Focus no longer emits events, so this is
+      // the historical count plus everything Blackout records from now on.
+      focusSessionsCompleted: sessionsCompleted,
       focusSessionsBroken: focusBroken,
       ceoSessionsBroken: ceoBroken,
       deepWorkTimeMinutes: deepWorkMinutes,
       distractionsBlocked: blocked,
       timeRecoveredMinutes: timeRecovered,
       habitCompletionRate: habitRate,
-      focusStreakValue: focusCompleted > 0 ? 1 : 0,
+      focusStreakValue: sessionsCompleted > 0 ? 1 : 0,
       ceoStreakValue: ceoCompleted > 0 ? 1 : 0,
     );
   }

@@ -1,6 +1,8 @@
 import 'package:flutter/cupertino.dart';
+import 'package:provider/provider.dart';
 
 import '../../../components/glass_card.dart';
+import '../../../core/providers/language_provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../control_center_setup_models.dart';
@@ -24,6 +26,11 @@ class ModuleCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isFr = context
+        .watch<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
     return Jiggle(
       phase: jigglePhase,
       enabled: true,
@@ -37,10 +44,7 @@ class ModuleCard extends StatelessWidget {
               : AppColors.white.withValues(alpha: 0.08),
           width: 1,
         ),
-        gradientColors: [
-          AppColors.cardBackgroundStrong,
-          AppColors.cardBase,
-        ],
+        gradientColors: [AppColors.cardBackgroundStrong, AppColors.cardBase],
         child: Row(
           children: [
             Container(
@@ -61,30 +65,17 @@ class ModuleCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    module.title,
+                    module.localizedTitle(context.watch<LanguageProvider>()),
                     style: AppTypography.headline.copyWith(
                       color: AppColors.label,
                       fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    module.subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.footnote.copyWith(
-                      color: AppColors.secondaryLabel.withValues(alpha: 0.7),
-                      height: 1.25,
                     ),
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 12),
-            _IconControl(
-              icon: CupertinoIcons.info,
-              onTap: onInfo,
-            ),
+            _IconControl(icon: CupertinoIcons.info, onTap: onInfo),
             const SizedBox(width: 10),
             _IconControl(
               icon: added ? CupertinoIcons.check_mark : CupertinoIcons.plus,
@@ -127,9 +118,7 @@ class _IconControl extends StatelessWidget {
             color: filled
                 ? AppColors.accent.withValues(alpha: 0.16)
                 : AppColors.white.withValues(alpha: 0.05),
-            border: Border.all(
-              color: AppColors.white.withValues(alpha: 0.08),
-            ),
+            border: Border.all(color: AppColors.white.withValues(alpha: 0.08)),
           ),
           child: Icon(
             icon,

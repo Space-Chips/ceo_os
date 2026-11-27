@@ -16,10 +16,18 @@ Required:
 - `SUPABASE_URL`
 - `SUPABASE_ANON_KEY`
 
-Optional (Google sign-in — only if used in this build):
-- `GOOGLE_WEB_CLIENT_ID`
-- `GOOGLE_IOS_CLIENT_ID`
-- `GOOGLE_ANDROID_CLIENT_ID`
+Google sign-in (iOS + Web) client IDs are now embedded as hardcoded fallbacks in
+`supabase_config.dart` (they are PUBLIC identifiers, not secrets — the iOS one is
+also in `Info.plist` in plaintext by design). So Google sign-in works in Xcode
+Archive builds without any dart-define. The `--dart-define` overrides below still
+work if you ever need to point at a different Google project:
+- `GOOGLE_WEB_CLIENT_ID`   (override only)
+- `GOOGLE_IOS_CLIENT_ID`   (override only)
+- `GOOGLE_ANDROID_CLIENT_ID` (Android, not yet configured)
+
+> Web client SECRET lives ONLY in Supabase → Auth → Providers → Google. Never in the app.
+> iOS `Info.plist` carries the reversed iOS client ID as a `CFBundleURLScheme`
+> (`com.googleusercontent.apps.1028406695955-25g0b6cpau66a5oirtcfqirhusehco61`).
 
 > The anon key is a public client key (safe to ship) but should still be passed via
 > define + rotated in the Supabase dashboard if leaked. No service-role/secret key

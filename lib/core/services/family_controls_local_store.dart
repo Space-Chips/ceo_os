@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'offline_cache.dart';
+
 import '../models/block_list_model.dart';
 import '../models/settings_models.dart';
 
@@ -343,9 +345,45 @@ class FamilyControlsLocalStore {
     return '${prefix}_$micros';
   }
 
+  // ── Read without waiting (L39) ────────────────────────────────────────────
+  //
+  // This store is the iPhone's only copy of what is blocked: the device holds
+  // it all, so a page reads it on its first frame. Null only before the
+  // preferences are loaded (see [OfflineCache.warmUp]).
+
+  List<BlockedApp>? peekBlockedApps() {
+    final rows = _peekRows(_blockedAppsKey);
+    if (rows == null) return null;
+    return rows.map(BlockedApp.fromJson).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  List<BlockedWebsite>? peekBlockedWebsites() {
+    final rows = _peekRows(_blockedWebsitesKey);
+    if (rows == null) return null;
+    return rows.map(BlockedWebsite.fromJson).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  List<RestPeriod>? peekRestPeriods() {
+    final rows = _peekRows(_restPeriodsKey);
+    if (rows == null) return null;
+    return rows.map(RestPeriod.fromJson).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  List<Map<String, dynamic>>? _peekRows(String key) {
+    final prefs = OfflineCache.memory;
+    if (prefs == null) return null;
+    return _decodeRows(prefs.getString(key));
+  }
+
   Future<List<Map<String, dynamic>>> _loadRows(String key) async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(key);
+    return _decodeRows(prefs.getString(key));
+  }
+
+  static List<Map<String, dynamic>> _decodeRows(String? raw) {
     if (raw == null || raw.trim().isEmpty) return const [];
     try {
       final decoded = jsonDecode(raw);

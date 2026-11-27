@@ -7,10 +7,15 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../access/access_config.dart';
+import '../access/access_repository.dart';
+import '../access/access_tier.dart';
+import '../access/entitlement_controller.dart';
 import '../models/onboarding_models.dart';
 import '../repositories/settings_repository.dart';
-import '../services/focus_service.dart';
+import '../services/screen_time_service.dart';
 import '../theme/app_colors.dart';
+import '../theme/theme_access.dart';
 import '../theme/theme_catalog.dart';
 import '../theme/theme_runtime.dart';
 
@@ -29,9 +34,11 @@ class ThemeProvider extends ChangeNotifier {
   }
 
   SettingsRepository _settingsRepository = SettingsRepository();
-  final FocusService _focusService = FocusService();
+  final ScreenTimeService _screenTimeService = ScreenTimeService();
   final SupabaseClient _client = Supabase.instance.client;
   StreamSubscription<AuthState>? _authSubscription;
+  final AccessRepository _access = AccessRepository();
+  EntitlementController? _entitlements;
   static const _pendingOnboardingKey = 'pending_onboarding_setup_v1';
   static const _themeCacheKey = 'theme_preset_cache_v1';
 
@@ -40,6 +47,12 @@ class ThemeProvider extends ChangeNotifier {
   );
   OnboardingSetupData? _pendingOnboardingSetup;
   String _onboardingCurrentThemeId = ThemeCatalog.defaultPresetId;
+  // The plan last reported. app_settings can arrive after the plan, so a theme
+  // loaded later is checked against it as well.
+  (AccessTier, AccessConfig)? _plan;
+  // The plan the theme was last checked against, to read the config only when
+  // the plan itself changes.
+  AccessTier? _followedTier;
 
   AppThemePreset get currentPreset => _currentPreset;
   AppThemePalette get currentColors => _currentPreset.palette;
@@ -93,10 +106,72 @@ class ThemeProvider extends ChangeNotifier {
         settings?.themePreset ?? ThemeCatalog.defaultPresetId,
       );
     } catch (_) {
-      presetId = ThemeCatalog.defaultPresetId;
+      // Settings unreachable: keep the theme this device last showed.
+      presetId = await _cachedPresetId() ?? ThemeCatalog.defaultPresetId;
+    }
+    if (!_allowedByPlan(presetId)) {
+      await _useDefaultTheme();
+      return;
     }
     _onboardingCurrentThemeId = presetId;
     _setPreset(presetId, notify: true);
+  }
+
+  /// Runs when the plan is known and each time it changes. A theme the plan no
+  /// longer opens goes back to the default, here and in app_settings. The
+  /// choice is overwritten, not removed.
+  Future<void> enforceThemeAccess(AccessTier tier, AccessConfig config) async {
+    _plan = (tier, config);
+    if (_allowedByPlan(_currentPreset.id)) return;
+    await _useDefaultTheme();
+  }
+
+  /// Keeps the theme inside the plan, for as long as the app runs. Called once
+  /// with the entitlements; after that the plan is read only when it changes,
+  /// never on every notification.
+  void followPlan(EntitlementController entitlements) {
+    if (identical(_entitlements, entitlements)) return;
+    _entitlements?.removeListener(_onPlanNotified);
+    _entitlements = entitlements;
+    entitlements.addListener(_onPlanNotified);
+    _onPlanNotified();
+  }
+
+  void _onPlanNotified() {
+    final entitlements = _entitlements;
+    if (entitlements == null || !entitlements.isResolved) return;
+    final tier = entitlements.tier;
+    if (tier == _followedTier) return;
+    _followedTier = tier;
+    unawaited(_applyPlan(tier));
+  }
+
+  Future<void> _applyPlan(AccessTier tier) async {
+    final config = await _access.fetchConfig().catchError(
+      (_) => const AccessConfig(),
+    );
+    // The plan changed again while the config was read: that newer change
+    // decides, not this one.
+    if (_followedTier != tier) return;
+    await enforceThemeAccess(tier, config);
+  }
+
+  bool _allowedByPlan(String presetId) {
+    final plan = _plan;
+    return plan == null || isThemeAvailable(presetId, plan.$1, plan.$2);
+  }
+
+  Future<void> _useDefaultTheme() async {
+    const fallback = ThemeCatalog.defaultPresetId;
+    _setPreset(fallback, notify: true);
+    _onboardingCurrentThemeId = fallback;
+    if (_client.auth.currentUser == null) return;
+    try {
+      await _settingsRepository.updateThemePreset(fallback);
+    } catch (_) {
+      // Reverted locally already. The stored theme is checked again when the
+      // theme is next loaded, so a failed write heals itself.
+    }
   }
 
   void previewTheme(String presetId) {
@@ -179,6 +254,17 @@ class ThemeProvider extends ChangeNotifier {
     }
   }
 
+  Future<String?> _cachedPresetId() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cached = prefs.getString(_themeCacheKey);
+      if (cached == null || cached.isEmpty) return null;
+      return _normalizedPresetId(cached);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _persistThemeCache(String presetId) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -198,7 +284,7 @@ class ThemeProvider extends ChangeNotifier {
       'subtitle': _hexColor(AppColors.tertiaryLabel),
       'version': DateTime.now().millisecondsSinceEpoch.toString(),
     };
-    unawaited(_focusService.syncScreenTimeTheme(tokens));
+    unawaited(_screenTimeService.syncScreenTimeTheme(tokens));
   }
 
   String _hexColor(Color color) {
@@ -252,6 +338,7 @@ class ThemeProvider extends ChangeNotifier {
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _entitlements?.removeListener(_onPlanNotified);
     super.dispose();
   }
 }

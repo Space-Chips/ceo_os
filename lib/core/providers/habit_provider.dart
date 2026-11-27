@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -5,29 +6,83 @@ import 'package:intl/intl.dart';
 import '../utils/app_logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../access/plan_limit.dart';
 import '../models/habit_models.dart';
-import '../models/premium_models.dart';
+import '../notifications/notification_center.dart';
+import '../notifications/notification_scheduler.dart';
+import '../notifications/sources/habit_notifications.dart';
 import '../repositories/habit_repository.dart';
-import '../repositories/premium_repository.dart';
 
 class HabitProvider extends ChangeNotifier {
   final HabitRepository _repository;
-  final PremiumRepository _premiumRepository;
 
   List<Habit> _habits = [];
   final Map<String, List<HabitCompletion>> _completions =
       {}; // habitId -> completions
   bool _isLoading = false;
+  bool _hasLoaded = false;
+
+  /// The account whose habits were read last. The provider lives as long as
+  /// the app: after a sign-out and another sign-in, the habits in memory are
+  /// the previous account's and do not count as read for the new one.
+  String? _readFor;
+
+  /// The account whose device copy was last taken (see [_followAccount]).
+  String? _copyFor;
+
+  /// Takes the signed-in account's device copy, the first time anything is
+  /// read for that account (L39): the habits and what was ticked today are on
+  /// screen from the first frame, and the network reads only bring them up to
+  /// date. An account the device holds nothing for starts empty and unread.
+  void _followAccount() {
+    final uid = _currentUid;
+    if (uid == null || uid == _copyFor) return;
+    _copyFor = uid;
+    if (_readFor == uid) return;
+    final habits = _repository.peekHabits();
+    _habits = habits ?? [];
+    _completions.clear();
+    if (habits == null) return;
+    for (final completion
+        in _repository.peekCompletionsForDate(DateTime.now()) ?? const []) {
+      _completions.putIfAbsent(completion.habitId, () => []).add(completion);
+    }
+    _hasLoaded = true;
+    _readFor = uid;
+  }
+
+  static String? get _currentUid {
+    try {
+      return Supabase.instance.client.auth.currentUser?.id;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Map<String, Set<String>> _widgetLast7DaysDoneByHabit = const {};
   Map<String, Set<String>> _widgetLast7DaysFailedByHabit = const {};
   List<DateTime> _widgetLast7Days = const [];
 
   HabitProvider({HabitRepository? repository})
-    : _repository = repository ?? HabitRepository(),
-      _premiumRepository = PremiumRepository();
+    : _repository = repository ?? HabitRepository();
 
-  List<Habit> get habits => List.unmodifiable(_habits);
+  /// Registered only on the God plan, like the task and agenda sources (see
+  /// GodSurfaces).
+  Map<String, NotifSource> get notificationSources => {
+    HabitNotificationSource.sourceId: HabitNotificationSource(
+      habits: () => _habits,
+      translator: NotificationCenter.instance.translate,
+      completedOn: isHabitCompletedOn,
+    ).call,
+  };
+
+  List<Habit> get habits {
+    _followAccount();
+    return List.unmodifiable(_habits);
+  }
+
   List<Habit> get habitsWithCompletedBottom {
+    _followAccount();
     final sorted = [..._habits];
     sorted.sort((a, b) {
       final aDone = isHabitCompletedToday(a.id);
@@ -39,6 +94,14 @@ class HabitProvider extends ChangeNotifier {
   }
 
   bool get isLoading => _isLoading;
+
+  /// True once the first read of the habits has finished, whatever came of
+  /// it. Before that an empty list means "not read yet", not "no habit": the
+  /// page shows its skeleton, never the invitation to create a first habit.
+  bool get hasLoaded {
+    _followAccount();
+    return _hasLoaded && _readFor == _currentUid;
+  }
 
   String _pendingKey() {
     final uid = Supabase.instance.client.auth.currentUser?.id ?? 'guest';
@@ -130,12 +193,20 @@ class HabitProvider extends ChangeNotifier {
     return count;
   }
 
-  bool isHabitCompletedToday(String habitId) {
-    final now = DateTime.now();
-    final todayStr = DateFormat('yyyy-MM-dd').format(now);
+  /// Whether [habitId] was ticked off on [day].
+  ///
+  /// Any day, not just today: the morning catch-up reminder has to ask about
+  /// yesterday, and a "today" helper cannot answer that. Loaded completions
+  /// only — a habit whose history has not been fetched reads as not done, and
+  /// the caller decides what that is worth.
+  bool isHabitCompletedOn(String habitId, DateTime day) {
+    final dayStr = DateFormat('yyyy-MM-dd').format(day);
     final comps = _completions[habitId] ?? [];
-    return comps.any((c) => c.date == todayStr && c.completed);
+    return comps.any((c) => c.date == dayStr && c.completed);
   }
+
+  bool isHabitCompletedToday(String habitId) =>
+      isHabitCompletedOn(habitId, DateTime.now());
 
   Future<List<HabitCompletion>> getCompletionHistory(String habitId) async {
     return await _repository.getCompletionHistory(habitId);
@@ -146,6 +217,13 @@ class HabitProvider extends ChangeNotifier {
     DateTime end,
   ) async {
     return await _repository.getCompletionsForDateRange(start, end);
+  }
+
+  /// The completions from [start] to [end] the device holds, for a page's first
+  /// frame (L39). Null when it holds nothing of the account.
+  List<HabitCompletion>? peekCompletionsForRange(DateTime start, DateTime end) {
+    _followAccount();
+    return _repository.peekCompletionsForDateRange(start, end);
   }
 
   Future<void> loadWidgetCompletionsForLast7Days() async {
@@ -235,11 +313,14 @@ class HabitProvider extends ChangeNotifier {
   }
 
   Future<void> loadData() async {
+    final uid = _currentUid;
+    _followAccount();
     _isLoading = true;
     notifyListeners();
 
     try {
       _habits = await _repository.getHabits();
+      debugPrint('[HABIT⚑prov] loadData: getHabits → ${_habits.length} habits');
 
       // Load completions for each habit (this could be optimized with a single query or join)
       // For now, let's just load today's completions to be fast
@@ -257,15 +338,20 @@ class HabitProvider extends ChangeNotifier {
 
       // We might need historical completions for streaks, but let's handle that later or separately
       await _flushPendingIfAny();
+      // Every habit mutation routes back through loadData, so rebuilding the
+      // schedule here covers create / edit / delete in one place.
+      unawaited(NotificationCenter.instance.sync());
     } catch (e) {
       AppLogger.error('loading habit data', e);
     } finally {
       _isLoading = false;
+      _hasLoaded = true;
+      _readFor = uid;
       notifyListeners();
     }
   }
 
-  Future<PremiumCheckResult> createHabit(
+  Future<PlanWriteResult> createHabit(
     String title, {
     bool isDaily = true,
     String? icon,
@@ -282,20 +368,11 @@ class HabitProvider extends ChangeNotifier {
     List<int>? specificDays,
     bool syncToCalendar = false,
   }) async {
+    debugPrint(
+      '[HABIT⚑prov] createHabit start title="$title" cat="$category" '
+      '(_habits=${_habits.length})',
+    );
     try {
-      // Enforce limits using local state (fast + avoids schema/count drift).
-      final runtime = await _premiumRepository.getRuntime();
-      if (!runtime.resolved.canCreateUnlimitedHabits) {
-        final activeCount = _habits.where((h) => !h.archived).length;
-        if (activeCount >= runtime.config.habitsFreeLimit) {
-          return PremiumCheckResult.blocked(
-            reason: 'habits',
-            limit: runtime.config.habitsFreeLimit,
-            current: activeCount,
-          );
-        }
-      }
-
       final newHabit = await _repository.createHabit(
         title,
         isDaily: isDaily,
@@ -313,15 +390,34 @@ class HabitProvider extends ChangeNotifier {
         specificDays: specificDays,
         syncToCalendar: syncToCalendar,
       );
+      debugPrint(
+        '[HABIT⚑prov] repo returned '
+        '${newHabit == null ? "NULL ❌" : "habit ${newHabit.id} ✓"}',
+      );
       if (newHabit != null) {
         _habits.add(newHabit);
+        debugPrint('[HABIT⚑prov] added → _habits=${_habits.length}, notifying');
         notifyListeners();
+        // Setting a reminder time *is* asking for a notification, which makes
+        // this the least intrusive moment in the app to request permission.
+        if ((reminderTime ?? '').trim().isNotEmpty) {
+          unawaited(NotificationCenter.instance.requestPermissionsOnce());
+        }
+      } else {
+        debugPrint('[HABIT⚑prov] ⚠️ newHabit NULL — rien ajouté à la liste !');
       }
-      return const PremiumCheckResult.allowed();
+      return PlanWriteResult.saved;
     } catch (e) {
+      // Only the server's own refusal leads to the paywall. Anything else is a
+      // failure that has nothing to do with the plan, and must not be sold as
+      // one.
+      if (isPlanLimitRefusal(e)) {
+        debugPrint('[HABIT⚑prov] createHabit refused by the plan');
+        return PlanWriteResult.refusedByPlan;
+      }
+      debugPrint('[HABIT⚑prov] createHabit THREW: $e');
       AppLogger.error('creating habit', e);
-      // Never fail-open on premium gating.
-      return const PremiumCheckResult.blocked(reason: 'habits');
+      return PlanWriteResult.failed;
     }
   }
 
@@ -333,6 +429,9 @@ class HabitProvider extends ChangeNotifier {
 
       final comps = _completions.putIfAbsent(habitId, () => []);
       final index = comps.indexWhere((c) => c.date == todayStr);
+      // What the user sees the habit become: written as such, whatever the
+      // server held (see HabitRepository.toggleCompletion).
+      final desired = index == -1 ? true : !comps[index].completed;
       if (index != -1) {
         final old = comps[index];
         comps[index] = HabitCompletion(
@@ -359,7 +458,12 @@ class HabitProvider extends ChangeNotifier {
       }
       notifyListeners();
 
-      await _repository.toggleCompletion(habitId, now, amount: amount);
+      await _repository.toggleCompletion(
+        habitId,
+        now,
+        amount: amount,
+        to: desired,
+      );
 
       // Refresh to get exact state from DB
       final updatedCompletions = await _repository.getTodaysCompletions();

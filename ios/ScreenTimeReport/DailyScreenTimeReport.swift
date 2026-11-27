@@ -14,14 +14,15 @@ struct DailyScreenTimeReport: DeviceActivityReportScene {
     func makeConfiguration(
         representing data: DeviceActivityResults<DeviceActivityData>
     ) async -> ScreenTimeMetricConfiguration {
+        let french = ScreenTimeLanguage.isFrench()
         let totalActivityDuration = await data
             .flatMap { $0.activitySegments }
             .reduce(0.0) { $0 + $1.totalActivityDuration }
 
         return ScreenTimeMetricConfiguration(
-            title: "TODAY",
-            value: ScreenTimeMetricFormatter.string(from: totalActivityDuration),
-            subtitle: "private on-device"
+            title: french ? "AUJOURD'HUI" : "TODAY",
+            value: ScreenTimeMetricFormatter.string(from: totalActivityDuration, french: french),
+            subtitle: french ? "privé, sur l'appareil" : "private on-device"
         )
     }
 }

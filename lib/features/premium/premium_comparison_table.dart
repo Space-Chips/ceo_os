@@ -1,70 +1,40 @@
 import 'package:flutter/cupertino.dart';
+import 'package:provider/provider.dart';
 
+import '../../core/access/access_tier.dart';
+import '../../core/providers/language_provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 
+/// Gratuit, Pro and God side by side. The rows are the plan table of
+/// `_HUB/refonte_3_plans/PLAN.md` §1, nothing else.
 class PremiumComparisonTable extends StatelessWidget {
-  final bool isFr;
-  final bool isPremium;
+  /// The plan the user has now: its column is marked. Null while the plan is
+  /// not known yet: no column is marked, rather than a wrong one.
+  final AccessTier? currentTier;
 
   const PremiumComparisonTable({
     super.key,
-    required this.isFr,
-    this.isPremium = false,
+    this.currentTier = AccessTier.free,
   });
 
   @override
   Widget build(BuildContext context) {
-    final surface = AppColors.isDark ? AppColors.surface : AppColors.cardBackgroundAlt;
-    final headerFree = isFr ? 'Gratuit' : 'Free';
-    final headerPremium = isFr ? 'Premium' : 'Premium';
-    final coffeeLine = isFr
-        ? "Tout ça pour le prix d'un café par mois."
-        : 'All this for the price of a coffee per month.';
+    final t = context.watch<LanguageProvider>().t;
+    final surface = AppColors.isDark
+        ? AppColors.surface
+        : AppColors.cardBackgroundAlt;
 
-    // NOTE: Limits below must mirror PremiumConfig fallbacks
-    // (lib/core/repositories/premium_repository.dart : _configFromJson).
-    final rows = <_RowSpec>[
-      _RowSpec(
-        title: isFr ? 'Tâches' : 'Tasks',
-        free: isFr ? '5 max' : 'Up to 5',
-        premium: isFr ? 'Illimité' : 'Unlimited',
-      ),
-      _RowSpec(
-        title: isFr ? 'Habitudes' : 'Habits',
-        free: isFr ? '3 max' : 'Up to 3',
-        premium: isFr ? 'Illimité' : 'Unlimited',
-      ),
-      _RowSpec(
-        title: isFr ? 'Notes' : 'Notes',
-        free: isFr ? '50 max' : 'Up to 50',
-        premium: isFr ? 'Illimité' : 'Unlimited',
-      ),
-      _RowSpec(
-        title: isFr ? 'Focus' : 'Focus',
-        free: isFr ? '1 / jour · 1 h' : '1/day · 1h',
-        premium: isFr ? 'Illimité · durée libre' : 'Unlimited · any duration',
-      ),
-      _RowSpec(
-        title: isFr ? 'Blackout' : 'Blackout',
-        free: isFr ? '1 / semaine' : '1/week',
-        premium: isFr ? 'Illimité · durée libre' : 'Unlimited · any duration',
-      ),
-      _RowSpec(
-        title: isFr ? 'Rapports' : 'Reports',
-        free: isFr ? 'Essentiels' : 'Essentials',
-        premium: isFr ? 'Avancés' : 'Advanced',
-      ),
-      _RowSpec(
-        title: isFr ? 'Calendrier avancé' : 'Advanced calendar',
-        free: isFr ? 'Basique' : 'Basic',
-        premium: isFr ? 'Débloqué' : 'Unlocked',
-      ),
-      _RowSpec(
-        title: isFr ? 'Thèmes' : 'Themes',
-        free: isFr ? 'Gratuits' : 'Free only',
-        premium: isFr ? 'Thèmes Premium' : 'Premium themes',
-      ),
+    final rows = <_Row>[
+      _Row(t('cmp_row_screen_time'), t('cmp_full'), t('cmp_full'), t('cmp_full')),
+      _Row(t('cmp_row_blackout'), t('cmp_blackout_limited'), t('cmp_unlimited'), t('cmp_unlimited')),
+      _Row(t('cmp_row_rank'), t('cmp_yes'), t('cmp_yes'), t('cmp_yes')),
+      _Row(t('cmp_row_stats'), t('cmp_yes'), t('cmp_yes'), t('cmp_yes')),
+      _Row(t('cmp_row_stats_advanced'), t('cmp_no'), t('cmp_yes'), t('cmp_yes')),
+      _Row(t('cmp_row_themes'), t('cmp_basic'), t('cmp_basic_plus'), t('cmp_basic_plus')),
+      _Row(t('cmp_row_modules'), t('cmp_no'), t('cmp_no'), t('cmp_yes')),
+      _Row(t('cmp_row_widgets'), t('cmp_blackout'), t('cmp_blackout'), t('cmp_all')),
+      _Row(t('cmp_row_home'), t('cmp_home_base'), t('cmp_home_base'), t('cmp_home_god')),
     ];
 
     return Container(
@@ -82,255 +52,146 @@ class PremiumComparisonTable extends StatelessWidget {
             offset: const Offset(0, 14),
             spreadRadius: -6,
           ),
-          BoxShadow(
-            color: AppColors.primaryOrange.withValues(alpha: 0.06),
-            blurRadius: 22,
-            spreadRadius: -8,
-          ),
         ],
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (isPremium) ...[
-              _activatedBanner(),
-              const SizedBox(height: 40),
+            Row(
+              children: [
+                _cell(
+                  flex: 4,
+                  text: t('cmp_head_feature'),
+                  color: AppColors.tertiaryLabel,
+                  header: true,
+                ),
+                _cell(
+                  flex: 3,
+                  text: t('cmp_head_free'),
+                  color: AppColors.tertiaryLabel,
+                  header: true,
+                ),
+                _cell(
+                  flex: 3,
+                  text: 'Pro',
+                  color: AppColors.primaryOrange,
+                  header: true,
+                ),
+                _cell(
+                  flex: 3,
+                  text: 'God',
+                  color: AppColors.primaryOrange,
+                  header: true,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _cell(flex: 4, text: '', color: AppColors.tertiaryLabel),
+                _currentMark(AccessTier.free, t),
+                _currentMark(AccessTier.pro, t),
+                _currentMark(AccessTier.god, t),
+              ],
+            ),
+            const SizedBox(height: 10),
+            for (var i = 0; i < rows.length; i++) ...[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  _cell(
+                    flex: 4,
+                    text: rows[i].title,
+                    color: AppColors.label,
+                    bold: true,
+                    fontSize: 14,
+                  ),
+                  _cell(
+                    flex: 3,
+                    text: rows[i].free,
+                    color: AppColors.tertiaryLabel,
+                    fontSize: 12,
+                  ),
+                  _cell(
+                    flex: 3,
+                    text: rows[i].pro,
+                    color: AppColors.label,
+                    bold: true,
+                    fontSize: 12,
+                  ),
+                  _cell(
+                    flex: 3,
+                    text: rows[i].god,
+                    color: AppColors.label,
+                    bold: true,
+                    fontSize: 12,
+                  ),
+                ],
+              ),
+              if (i < rows.length - 1) ...[
+                const SizedBox(height: 10),
+                Container(
+                  height: 0.5,
+                  color: AppColors.border.withValues(alpha: 0.18),
+                ),
+                const SizedBox(height: 10),
+              ],
             ],
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final totalWidth = constraints.maxWidth;
-                const gaps = 14.0 * 2;
-                final unit = (totalWidth - gaps) / 10;
-                final premiumColWidth = unit * 3;
-                return Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    if (isPremium)
-                      Positioned(
-                        top: -22,
-                        bottom: -24,
-                        right: -8,
-                        width: premiumColWidth + 16,
-                        child: IgnorePointer(
-                          child: Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(18),
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  AppColors.success.withValues(alpha: 0.16),
-                                  AppColors.success.withValues(alpha: 0.06),
-                                ],
-                              ),
-                              border: Border.all(
-                                color: AppColors.success.withValues(
-                                  alpha: 0.38,
-                                ),
-                                width: 0.6,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Expanded(
-                              flex: 4,
-                              child: _headerCell(
-                                isFr ? 'Fonctionnalité' : 'Feature',
-                                AppColors.tertiaryLabel,
-                              ),
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              flex: 3,
-                              child: _headerCell(
-                                headerFree,
-                                AppColors.tertiaryLabel,
-                              ),
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              flex: 3,
-                              child: _headerCell(
-                                headerPremium,
-                                isPremium
-                                    ? AppColors.success
-                                    : AppColors.primaryOrange,
-                                accent: true,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 20),
-                        for (int i = 0; i < rows.length; i++) ...[
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Expanded(
-                                flex: 4,
-                                child: Text(
-                                  rows[i].title,
-                                  style: AppTypography.callout.copyWith(
-                                    fontSize: 15,
-                                    color: AppColors.label,
-                                    fontWeight: FontWeight.w700,
-                                    height: 1.3,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                flex: 3,
-                                child: Text(
-                                  rows[i].free,
-                                  style: AppTypography.footnote.copyWith(
-                                    fontSize: 13,
-                                    color: AppColors.tertiaryLabel.withValues(
-                                      alpha: 0.85,
-                                    ),
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.35,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                flex: 3,
-                                child: Text(
-                                  rows[i].premium,
-                                  style: AppTypography.footnote.copyWith(
-                                    fontSize: 13,
-                                    color: isPremium
-                                        ? AppColors.label
-                                        : AppColors.primaryOrange,
-                                    fontWeight: FontWeight.w700,
-                                    height: 1.35,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (i < rows.length - 1) ...[
-                            const SizedBox(height: 16),
-                            _divider(),
-                            const SizedBox(height: 16),
-                          ],
-                        ],
-                      ],
-                    ),
-                  ],
-                );
-              },
-            ),
-            const SizedBox(height: 34),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 18,
-                vertical: 14,
-              ),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    AppColors.primaryOrange.withValues(alpha: 0.18),
-                    AppColors.primaryOrange.withValues(alpha: 0.08),
-                  ],
-                ),
-                border: Border.all(
-                  color: AppColors.primaryOrange.withValues(alpha: 0.32),
-                  width: 0.6,
-                ),
-              ),
-              child: Text(
-                coffeeLine,
-                textAlign: TextAlign.center,
-                style: AppTypography.footnote.copyWith(
-                  fontSize: 13,
-                  color: AppColors.label,
-                  fontWeight: FontWeight.w700,
-                  height: 1.3,
-                  letterSpacing: 0.1,
-                ),
-              ),
-            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _activatedBanner() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            AppColors.success.withValues(alpha: 0.22),
-            AppColors.success.withValues(alpha: 0.10),
-          ],
-        ),
-        border: Border.all(
-          color: AppColors.success.withValues(alpha: 0.45),
-          width: 0.6,
-        ),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            CupertinoIcons.checkmark_seal_fill,
-            size: 16,
-            color: AppColors.success,
-          ),
-          const SizedBox(width: 8),
-          Text(
-            isFr ? 'PREMIUM ACTIVÉ' : 'PREMIUM ACTIVATED',
-            style: AppTypography.overline.copyWith(
-              fontSize: 12,
-              color: AppColors.success,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.4,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-
-  Widget _divider() => Container(
-        height: 0.5,
-        color: AppColors.border.withValues(alpha: 0.18),
-      );
-
-  Widget _headerCell(String text, Color color, {bool accent = false}) => Text(
-        text,
+  Widget _currentMark(AccessTier tier, String Function(String) t) {
+    final isCurrent = tier == currentTier;
+    return Expanded(
+      flex: 3,
+      child: Text(
+        isCurrent ? t('cmp_current') : '',
+        textAlign: TextAlign.center,
         style: AppTypography.overline.copyWith(
-          fontSize: 11,
-          color: accent ? color : color.withValues(alpha: 0.85),
-          fontWeight: accent ? FontWeight.w800 : FontWeight.w700,
-          letterSpacing: 1.6,
+          fontSize: 9,
+          color: AppColors.success,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.8,
         ),
-      );
+      ),
+    );
+  }
+
+  Widget _cell({
+    required int flex,
+    required String text,
+    required Color color,
+    bool header = false,
+    bool bold = false,
+    double fontSize = 11,
+  }) {
+    return Expanded(
+      flex: flex,
+      child: Text(
+        text,
+        textAlign: flex == 4 ? TextAlign.start : TextAlign.center,
+        style: AppTypography.footnote.copyWith(
+          fontSize: header ? 11 : fontSize,
+          color: color,
+          fontWeight: header || bold ? FontWeight.w800 : FontWeight.w500,
+          height: 1.3,
+          letterSpacing: header ? 1.2 : 0,
+        ),
+      ),
+    );
+  }
 }
 
-class _RowSpec {
+class _Row {
   final String title;
   final String free;
-  final String premium;
+  final String pro;
+  final String god;
 
-  const _RowSpec({required this.title, required this.free, required this.premium});
+  const _Row(this.title, this.free, this.pro, this.god);
 }

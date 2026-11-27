@@ -2,6 +2,9 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import '../access/plan_limit.dart';
+import '../app_events.dart';
+
 import '../models/habit_models.dart';
 import '../models/settings_models.dart';
 import '../models/task_models.dart';
@@ -11,13 +14,13 @@ import '../services/offline_cache.dart';
 import '../services/supabase_service.dart';
 import '../services/write_queue.dart';
 import '../config/apple_review_compliance.dart';
-import 'focus_repository.dart';
+import 'win_streak_repository.dart';
 
 class FeatureRepository {
   static const String adultContentShieldMarker = '__ADULT_CONTENT__';
   final SupabaseService _supabaseService;
   final FamilyControlsLocalStore _familyControlsLocalStore;
-  late final FocusRepository _focusRepository = FocusRepository(
+  late final WinStreakRepository _winStreakRepository = WinStreakRepository(
     supabaseService: _supabaseService,
   );
 
@@ -32,6 +35,87 @@ class FeatureRepository {
   String get _currentUserId => _client.auth.currentUser!.id;
   bool get _useLocalFamilyControlsStorage =>
       AppleReviewCompliance.exposesLocalOnlyFamilyControls;
+
+  // ── The device's copy (L39) ───────────────────────────────────────────────
+  //
+  // Each read below keeps its answer on the device; these peeks give it back
+  // synchronously, for a page's first frame. Null: the device holds none.
+
+  /// The lists a new account starts with, empty (see [OfflineCache]).
+  static const List<String> deviceCopyKeys = [
+    'notes_v1',
+    'objectives_v1',
+    'event_types_v1',
+    'weekly_contract_v1',
+    'weekly_habit_scores_v1',
+  ];
+
+  List<Note>? peekNotes() =>
+      OfflineCache.peekTypedList('notes_v1', Note.fromJson);
+
+  List<Objective>? peekObjectives() =>
+      OfflineCache.peekTypedList('objectives_v1', Objective.fromJson);
+
+  List<EventType>? peekEventTypes() =>
+      OfflineCache.peekTypedList('event_types_v1', EventType.fromJson);
+
+  AppSettings? peekAppSettings() {
+    final rows = OfflineCache.peekList('app_settings_v1');
+    if (rows == null || rows.isEmpty) return null;
+    try {
+      return AppSettings.fromJson(rows.first);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The contract in force the device holds: a record whose contract is null
+  /// when it holds none in force. Null when it holds nothing.
+  ({WeeklyContract? contract})? peekCurrentWeeklyContract() {
+    final rows = OfflineCache.peekList('weekly_contract_v1');
+    if (rows == null) return null;
+    return (contract: _contractInForce(rows));
+  }
+
+  WeeklyContract? _contractInForce(List<Map<String, dynamic>> rows) {
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    for (final row in rows) {
+      final end = row['week_end_date'] as String?;
+      if (end != null && end.compareTo(today) >= 0) {
+        try {
+          return WeeklyContract.fromJson(row);
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// What is blocked, as the device holds it: on iPhone the device is its only
+  /// copy, elsewhere the last answer of the server.
+  List<BlockedApp>? peekBlockedApps() => _useLocalFamilyControlsStorage
+      ? _familyControlsLocalStore.peekBlockedApps()
+      : OfflineCache.peekTypedList('blocked_apps_v1', BlockedApp.fromJson);
+
+  List<BlockedWebsite>? peekBlockedWebsites() => _useLocalFamilyControlsStorage
+      ? _familyControlsLocalStore.peekBlockedWebsites()
+      : OfflineCache.peekTypedList(
+          'blocked_websites_v1',
+          BlockedWebsite.fromJson,
+        );
+
+  List<RestPeriod>? peekRestPeriods() => _useLocalFamilyControlsStorage
+      ? _familyControlsLocalStore.peekRestPeriods()
+      : OfflineCache.peekTypedList('rest_periods_v1', RestPeriod.fromJson);
+
+  List<WeeklyHabitScore>? peekWeeklyHabitScores({int limit = 12}) {
+    final scores = OfflineCache.peekTypedList(
+      'weekly_habit_scores_v1',
+      WeeklyHabitScore.fromJson,
+    );
+    return scores?.take(limit).toList(growable: false);
+  }
 
   String? normalizeDomainInput(
     String? domain, {
@@ -48,19 +132,33 @@ class FeatureRepository {
   }
 
   Future<AppSettings?> getAppSettings() async {
+    final owner = OfflineCache.owner;
+    // The auth session can still be restoring when Home first reads settings.
+    // Reading with a null user used to throw (currentUser!) and fall through to
+    // an empty cache, which the home menu interpreted as "no config" and reset
+    // to the 4-app default. Fall back to the last known cache instead, and
+    // never write the cache from this unknown state.
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null) {
+      final cached = await OfflineCache.readList('app_settings_v1');
+      if (cached == null || cached.isEmpty) return null;
+      return AppSettings.fromJson(cached.first);
+    }
     try {
       final response = await _client
           .from('app_settings')
           .select()
-          .eq('created_by', _currentUserId)
+          .eq('created_by', userId)
           .maybeSingle();
       if (response == null) {
-        await OfflineCache.writeList('app_settings_v1', const []);
+        // Genuinely no row yet for this user. Do NOT overwrite a
+        // possibly-valid cache with an empty list: a later transient failure
+        // would then read back "empty" and clobber the menu to the default.
         return null;
       }
       await OfflineCache.writeList('app_settings_v1', [
         response.cast<String, dynamic>(),
-      ]);
+      ], owner: owner);
       return AppSettings.fromJson(response);
     } catch (_) {
       final cached = await OfflineCache.readList('app_settings_v1');
@@ -69,21 +167,19 @@ class FeatureRepository {
     }
   }
 
+  /// Writes this account's active apps, whether or not it already has a row.
+  ///
+  /// One statement, not a read followed by an insert: the row is written from
+  /// two places — the walk out of setup and the home menu repairing the mirror
+  /// — and both used to read first and insert when the read came back empty.
+  /// Whichever lost that race hit the unique constraint on `created_by` and
+  /// threw, into a caller that said nothing. `saveActiveAppsFast` already
+  /// writes it this way; this is the same statement.
   Future<void> saveActiveApps(List<String> apps) async {
-    final existing = await getAppSettings();
-    if (existing == null) {
-      await _client.from('app_settings').insert({
-        'created_by': _currentUserId,
-        'active_apps': apps,
-      });
-      return;
-    }
-
-    await _client
-        .from('app_settings')
-        .update({'active_apps': apps})
-        .eq('id', existing.id)
-        .eq('created_by', _currentUserId);
+    await _client.from('app_settings').upsert({
+      'created_by': _currentUserId,
+      'active_apps': apps,
+    }, onConflict: 'created_by');
   }
 
   Future<String> saveActiveAppsFast(
@@ -111,6 +207,7 @@ class FeatureRepository {
   }
 
   Future<List<Note>> getNotes() async {
+    final owner = OfflineCache.owner;
     try {
       final response = await _client
           .from('notes')
@@ -121,7 +218,7 @@ class FeatureRepository {
           .whereType<Map>()
           .map((m) => m.cast<String, dynamic>())
           .toList(growable: false);
-      await OfflineCache.writeList('notes_v1', raw);
+      await OfflineCache.writeList('notes_v1', raw, owner: owner);
       return raw.map(Note.fromJson).toList(growable: false);
     } catch (_) {
       final cached = await OfflineCache.readList('notes_v1');
@@ -139,6 +236,7 @@ class FeatureRepository {
   }
 
   Future<String> createNote(String title, String content) async {
+    final owner = OfflineCache.owner;
     final clientId = const Uuid().v4();
     final payload = {
       'id': clientId,
@@ -153,24 +251,36 @@ class FeatureRepository {
           .insert(payload)
           .select('id')
           .single();
-      return inserted['id'] as String;
-    } catch (_) {
+      final id = inserted['id'] as String;
+      await _reviseNotesCopy(
+        owner,
+        (rows) => [
+          {...payload, 'id': id},
+          ...rows,
+        ],
+      );
+      return id;
+    } catch (error) {
+      // The plan refused the note. It would be refused again at every replay,
+      // and listing it locally would show a note that will never exist, so it
+      // is neither queued nor cached: the caller turns it into the paywall.
+      if (isPlanLimitRefusal(error)) rethrow;
       await WriteQueue.enqueue(
         table: 'notes',
         type: WriteOpType.insert,
         payload: payload,
       );
       // Optimistically append to cache so the notes list shows the new note.
-      final cached = await OfflineCache.readList('notes_v1') ?? const [];
-      await OfflineCache.writeList('notes_v1', [
-        Map<String, dynamic>.from(payload),
-        ...cached,
-      ]);
+      await _reviseNotesCopy(
+        owner,
+        (rows) => [Map<String, dynamic>.from(payload), ...rows],
+      );
       return clientId;
     }
   }
 
   Future<void> updateNote(String id, String title, String content) async {
+    final owner = OfflineCache.owner;
     final payload = {
       'title': title,
       'content': content,
@@ -191,6 +301,27 @@ class FeatureRepository {
         match: match,
       );
     }
+    await _reviseNotesCopy(
+      owner,
+      (rows) => [
+        for (final row in rows) row['id'] == id ? {...row, ...payload} : row,
+      ],
+    );
+  }
+
+  /// Keeps the device's copy of the notes as the server now holds them, after
+  /// a write from this device (L39). The Notes screen opens on this copy: left
+  /// as it was before the write, it would offer the old text for editing, and
+  /// the next autosave would put it back over the new one.
+  Future<void> _reviseNotesCopy(
+    String? owner,
+    List<Map<String, dynamic>> Function(List<Map<String, dynamic>> rows) change,
+  ) async {
+    final held =
+        OfflineCache.peekList('notes_v1') ??
+        await OfflineCache.readList('notes_v1') ??
+        const <Map<String, dynamic>>[];
+    await OfflineCache.writeList('notes_v1', change(held), owner: owner);
   }
 
   Future<void> updateBlockedWebsiteDomain(String id, String? domain) async {
@@ -249,6 +380,7 @@ class FeatureRepository {
   }
 
   Future<void> deleteNote(String id) async {
+    final owner = OfflineCache.owner;
     final match = {'id': id, 'created_by': _currentUserId};
     try {
       await _client
@@ -263,9 +395,17 @@ class FeatureRepository {
         match: match,
       );
     }
+    await _reviseNotesCopy(
+      owner,
+      (rows) => [
+        for (final row in rows)
+          if (row['id'] != id) row,
+      ],
+    );
   }
 
   Future<List<Objective>> getObjectives() async {
+    final owner = OfflineCache.owner;
     try {
       final response = await _client
           .from('objectives')
@@ -277,7 +417,7 @@ class FeatureRepository {
           .whereType<Map>()
           .map((m) => m.cast<String, dynamic>())
           .toList(growable: false);
-      await OfflineCache.writeList('objectives_v1', raw);
+      await OfflineCache.writeList('objectives_v1', raw, owner: owner);
       return raw.map(Objective.fromJson).toList(growable: false);
     } catch (_) {
       final cached = await OfflineCache.readList('objectives_v1');
@@ -287,6 +427,7 @@ class FeatureRepository {
   }
 
   Future<Objective?> createObjective(String title) async {
+    final owner = OfflineCache.owner;
     if (title.trim().isEmpty) return null;
     final clientId = const Uuid().v4();
     final payload = {
@@ -302,6 +443,10 @@ class FeatureRepository {
           .insert(payload)
           .select()
           .single();
+      // Objectives have no provider in front of them, so nothing else would
+      // tell the first-run guide the goal now exists — its line stayed
+      // outstanding and its button kept blinking.
+      reportAppDataChange();
       return Objective.fromJson(response);
     } catch (_) {
       await WriteQueue.enqueue(
@@ -313,7 +458,10 @@ class FeatureRepository {
       await OfflineCache.writeList('objectives_v1', [
         Map<String, dynamic>.from(payload),
         ...cached,
-      ]);
+      ], owner: owner);
+      // Queued rather than written, but it is in the local cache and every
+      // reader sees it — so it counts.
+      reportAppDataChange();
       try {
         return Objective.fromJson(payload);
       } catch (_) {
@@ -342,6 +490,7 @@ class FeatureRepository {
   }
 
   Future<List<EventType>> getEventTypes() async {
+    final owner = OfflineCache.owner;
     try {
       final response = await _client
           .from('event_types')
@@ -352,7 +501,7 @@ class FeatureRepository {
           .whereType<Map>()
           .map((m) => m.cast<String, dynamic>())
           .toList(growable: false);
-      await OfflineCache.writeList('event_types_v1', raw);
+      await OfflineCache.writeList('event_types_v1', raw, owner: owner);
       return raw.map(EventType.fromJson).toList(growable: false);
     } catch (_) {
       final cached = await OfflineCache.readList('event_types_v1');
@@ -362,6 +511,7 @@ class FeatureRepository {
   }
 
   Future<void> createEventType(String name, String color, String icon) async {
+    final owner = OfflineCache.owner;
     final trimmedName = name.trim();
     if (trimmedName.isEmpty) return;
     final payload = {
@@ -384,7 +534,7 @@ class FeatureRepository {
       await OfflineCache.writeList('event_types_v1', [
         Map<String, dynamic>.from(payload),
         ...cached,
-      ]);
+      ], owner: owner);
     }
   }
 
@@ -406,10 +556,17 @@ class FeatureRepository {
   }
 
   Future<WinStreak?> getWinStreak() async {
-    return _focusRepository.getOrRepairWinStreak();
+    return _winStreakRepository.getOrRepair();
   }
 
+  /// The streak the device holds, for a page's first frame (L39): a record
+  /// whose streak is null when the account has none. Null: the device holds
+  /// nothing.
+  ({WinStreak? streak})? peekWinStreak() =>
+      _winStreakRepository.peekWinStreak();
+
   Future<List<BlockedApp>> getBlockedApps() async {
+    final owner = OfflineCache.owner;
     if (_useLocalFamilyControlsStorage) {
       return _familyControlsLocalStore.getBlockedApps();
     }
@@ -423,7 +580,7 @@ class FeatureRepository {
           .whereType<Map>()
           .map((m) => m.cast<String, dynamic>())
           .toList(growable: false);
-      await OfflineCache.writeList('blocked_apps_v1', raw);
+      await OfflineCache.writeList('blocked_apps_v1', raw, owner: owner);
       return raw.map(BlockedApp.fromJson).toList(growable: false);
     } catch (_) {
       final cached = await OfflineCache.readList('blocked_apps_v1');
@@ -433,6 +590,7 @@ class FeatureRepository {
   }
 
   Future<BlockedApp?> createBlockedAppRecord(String appName) async {
+    final owner = OfflineCache.owner;
     final trimmedName = appName.trim();
     if (trimmedName.isEmpty) return null;
     if (_useLocalFamilyControlsStorage) {
@@ -465,7 +623,7 @@ class FeatureRepository {
       await OfflineCache.writeList('blocked_apps_v1', [
         Map<String, dynamic>.from(payload),
         ...cached,
-      ]);
+      ], owner: owner);
       try {
         return BlockedApp.fromJson(payload);
       } catch (_) {
@@ -588,6 +746,7 @@ class FeatureRepository {
   }
 
   Future<List<BlockedWebsite>> getBlockedWebsites() async {
+    final owner = OfflineCache.owner;
     if (_useLocalFamilyControlsStorage) {
       return _familyControlsLocalStore.getBlockedWebsites();
     }
@@ -601,7 +760,7 @@ class FeatureRepository {
           .whereType<Map>()
           .map((m) => m.cast<String, dynamic>())
           .toList(growable: false);
-      await OfflineCache.writeList('blocked_websites_v1', raw);
+      await OfflineCache.writeList('blocked_websites_v1', raw, owner: owner);
       return raw.map(BlockedWebsite.fromJson).toList(growable: false);
     } catch (_) {
       final cached = await OfflineCache.readList('blocked_websites_v1');
@@ -611,6 +770,7 @@ class FeatureRepository {
   }
 
   Future<BlockedWebsite?> createBlockedWebsiteRecord(String urlDomain) async {
+    final owner = OfflineCache.owner;
     final trimmedDomain = urlDomain.trim();
     if (trimmedDomain.isEmpty) return null;
     // Mirror createBlockedAppRecord: when the local Family Controls store is
@@ -647,7 +807,7 @@ class FeatureRepository {
       await OfflineCache.writeList('blocked_websites_v1', [
         Map<String, dynamic>.from(payload),
         ...cached,
-      ]);
+      ], owner: owner);
       try {
         return BlockedWebsite.fromJson(payload);
       } catch (_) {
@@ -702,6 +862,7 @@ class FeatureRepository {
   }
 
   Future<List<RestPeriod>> getRestPeriods() async {
+    final owner = OfflineCache.owner;
     if (_useLocalFamilyControlsStorage) {
       return _familyControlsLocalStore.getRestPeriods();
     }
@@ -715,7 +876,7 @@ class FeatureRepository {
           .whereType<Map>()
           .map((m) => m.cast<String, dynamic>())
           .toList(growable: false);
-      await OfflineCache.writeList('rest_periods_v1', raw);
+      await OfflineCache.writeList('rest_periods_v1', raw, owner: owner);
       return raw.map(RestPeriod.fromJson).toList(growable: false);
     } catch (_) {
       final cached = await OfflineCache.readList('rest_periods_v1');
@@ -730,6 +891,7 @@ class FeatureRepository {
     bool active = true,
     String reason = 'flemme',
   }) async {
+    final owner = OfflineCache.owner;
     final cleanedReason = reason.trim();
     final effectiveReason = cleanedReason.isEmpty ? 'flemme' : cleanedReason;
     if (_useLocalFamilyControlsStorage) {
@@ -763,7 +925,7 @@ class FeatureRepository {
       await OfflineCache.writeList('rest_periods_v1', [
         Map<String, dynamic>.from(payload),
         ...cached,
-      ]);
+      ], owner: owner);
     }
   }
 
@@ -828,74 +990,90 @@ class FeatureRepository {
     }
   }
 
+  /// Rolling 7-day contract model: the active contract is the most recent
+  /// committed one whose 7-day window (week_start_date .. week_end_date) has
+  /// not yet elapsed. Once it ends there is no active contract and the UI
+  /// shows the form to start a new one — guaranteeing every contract lasts a
+  /// full 7 days from the moment it is committed (not the calendar week).
   Future<WeeklyContract?> getCurrentWeeklyContract() async {
-    final now = DateTime.now();
-    final monday = now.subtract(Duration(days: now.weekday - 1));
-    final sunday = monday.add(const Duration(days: 6));
-    final start = DateFormat('yyyy-MM-dd').format(monday);
-    final end = DateFormat('yyyy-MM-dd').format(sunday);
+    final owner = OfflineCache.owner;
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
 
-    final response = await _client
+    final rows = await _client
         .from('weekly_contracts')
         .select()
         .eq('created_by', _currentUserId)
-        .eq('week_start_date', start)
-        .eq('week_end_date', end)
-        .maybeSingle();
+        .eq('committed', true)
+        .gte('week_end_date', today)
+        .order('week_start_date', ascending: false)
+        .limit(1);
 
-    if (response == null) return null;
-    return WeeklyContract.fromJson(response);
+    final list = (rows as List)
+        .whereType<Map>()
+        .map((m) => m.cast<String, dynamic>())
+        .toList(growable: false);
+    await OfflineCache.writeList('weekly_contract_v1', list, owner: owner);
+    if (list.isEmpty) return null;
+    return WeeklyContract.fromJson(list.first);
   }
 
+  /// Commits a fresh 7-day contract starting today. Drafts are kept locally in
+  /// the UI, so only an actual commitment is persisted. The 7-day lock is
+  /// enforced by the UI (the commit action is disabled while a contract is
+  /// still active); the upsert is idempotent for a same-day re-commit.
   Future<void> upsertCurrentWeeklyContract({
     required String reward,
     required String sanction,
     required int threshold,
     required bool committed,
   }) async {
+    if (!committed) return;
+
     final now = DateTime.now();
-    final monday = now.subtract(Duration(days: now.weekday - 1));
-    final sunday = monday.add(const Duration(days: 6));
-    final start = DateFormat('yyyy-MM-dd').format(monday);
-    final end = DateFormat('yyyy-MM-dd').format(sunday);
+    final start = DateFormat('yyyy-MM-dd').format(now);
+    final end = DateFormat(
+      'yyyy-MM-dd',
+    ).format(now.add(const Duration(days: 6)));
 
-    final existing = await getCurrentWeeklyContract();
-    if (existing == null) {
-      await _client.from('weekly_contracts').insert({
-        'created_by': _currentUserId,
-        'week_start_date': start,
-        'week_end_date': end,
-        'reward_text': reward,
-        'sanction_text': sanction,
-        'success_threshold_percentage': threshold,
-        'committed': committed,
-      });
-      return;
-    }
-
-    await _client
-        .from('weekly_contracts')
-        .update({
-          'reward_text': reward,
-          'sanction_text': sanction,
-          'success_threshold_percentage': threshold,
-          'committed': committed,
-        })
-        .eq('id', existing.id)
-        .eq('created_by', _currentUserId);
+    await _client.from('weekly_contracts').upsert({
+      'created_by': _currentUserId,
+      'week_start_date': start,
+      'week_end_date': end,
+      'reward_text': reward,
+      'sanction_text': sanction,
+      'success_threshold_percentage': threshold,
+      'committed': true,
+    }, onConflict: 'created_by,week_start_date,week_end_date');
   }
 
   Future<List<WeeklyHabitScore>> getWeeklyHabitScores({int limit = 12}) async {
+    final owner = OfflineCache.owner;
     final response = await _client
         .from('weekly_habit_scores')
         .select()
         .eq('created_by', _currentUserId)
         .order('week_start_date', ascending: false)
         .limit(limit);
-    return (response as List).map((e) => WeeklyHabitScore.fromJson(e)).toList();
+    final raw = (response as List)
+        .whereType<Map>()
+        .map((m) => m.cast<String, dynamic>())
+        .toList(growable: false);
+    // The longest read keeps its rows: a read of the last week only must not
+    // shorten the history the device holds.
+    final held = OfflineCache.peekList('weekly_habit_scores_v1');
+    if (held == null || raw.length >= held.length) {
+      await OfflineCache.writeList('weekly_habit_scores_v1', raw, owner: owner);
+    } else {
+      await OfflineCache.writeList('weekly_habit_scores_v1', [
+        ...raw,
+        ...held.skip(raw.length),
+      ], owner: owner);
+    }
+    return raw.map(WeeklyHabitScore.fromJson).toList();
   }
 
   Future<List<Map<String, dynamic>>> getScreenTimeLogs({int days = 14}) async {
+    final owner = OfflineCache.owner;
     if (_useLocalFamilyControlsStorage) return const [];
     try {
       final since = DateTime.now().subtract(Duration(days: days));
@@ -909,7 +1087,7 @@ class FeatureRepository {
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
           .toList(growable: false);
-      await OfflineCache.writeList('screen_time_logs_v1', raw);
+      await OfflineCache.writeList('screen_time_logs_v1', raw, owner: owner);
       return raw;
     } catch (_) {
       final cached = await OfflineCache.readList('screen_time_logs_v1');

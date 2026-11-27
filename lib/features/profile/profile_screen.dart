@@ -7,23 +7,27 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../components/components.dart';
+import '../../components/skeleton.dart';
+import '../../core/access/access_repository.dart';
+import '../../core/access/access_tier.dart';
+import '../../core/access/entitlement_controller.dart';
+import '../../core/access/paid_feature.dart';
+import '../../core/access/paywall_launcher.dart';
 import '../../core/config/apple_review_compliance.dart';
-import '../../core/models/premium_models.dart';
+import '../../core/config/debug_tools.dart';
+import '../first_run/onboarding_reset.dart';
 import '../../core/models/user_models.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/providers/ceo_mode_provider.dart';
-import '../../core/providers/focus_provider.dart';
-import '../../core/repositories/premium_repository.dart';
 import '../../core/providers/theme_provider.dart';
 import '../../core/repositories/settings_repository.dart';
 import '../../core/repositories/user_repository.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
+import '../../core/theme/theme_access.dart';
 import '../../core/theme/theme_catalog.dart';
 import '../../core/widgets/rank_art.dart';
-import '../ceo_mode/blackout_preparation/blackout_preparation_flow_view.dart';
-import '../ceo_mode/blackout_preparation/blackout_preparation_models.dart';
 import '../../components/glass_card.dart';
 import '../../components/legal_document_sheet.dart';
 import '../../components/neo_mono_text.dart';
@@ -51,7 +55,11 @@ String _localizedRankDisplay(LanguageProvider language, String rawRankName) {
 }
 
 class ProfileScreen extends StatefulWidget {
-  const ProfileScreen({super.key});
+  const ProfileScreen({super.key, this.users});
+
+  /// Where the profile, the rank and the streak are read. The repository
+  /// unless a test says otherwise.
+  final UserRepository? users;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -62,7 +70,8 @@ class _SelectionOption {
   final String title;
   final String subtitle;
   final bool selected;
-  final bool isPremium;
+  final bool isPro;
+  final bool locked;
   final bool disabled;
 
   const _SelectionOption({
@@ -70,46 +79,33 @@ class _SelectionOption {
     required this.title,
     required this.subtitle,
     required this.selected,
-    this.isPremium = false,
+    this.isPro = false,
+    this.locked = false,
     this.disabled = false,
   });
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  static const Set<String> _availableLanguageCodes = {
-    'en',
-    'fr',
-    'zh',
-    'hi',
-    'es',
-  };
+  static const Set<String> _availableLanguageCodes = {'en', 'fr'};
   static const List<_LanguageOption> _languages = [
     _LanguageOption(code: 'en', label: 'English', nativeLabel: 'English'),
     _LanguageOption(code: 'fr', label: 'French', nativeLabel: 'Français'),
-    _LanguageOption(code: 'zh', label: 'Chinese', nativeLabel: '中文'),
-    _LanguageOption(code: 'hi', label: 'Hindi', nativeLabel: 'हिन्दी'),
-    _LanguageOption(code: 'es', label: 'Spanish', nativeLabel: 'Español'),
-    _LanguageOption(code: 'ar', label: 'Arabic', nativeLabel: 'العربية'),
-    _LanguageOption(
-      code: 'id',
-      label: 'Indonesian',
-      nativeLabel: 'Bahasa Indonesia',
-    ),
-    _LanguageOption(code: 'ru', label: 'Russian', nativeLabel: 'Русский'),
-    _LanguageOption(code: 'pt', label: 'Portuguese', nativeLabel: 'Português'),
   ];
 
-  final UserRepository _userRepository = UserRepository();
+  late final UserRepository _userRepository = widget.users ?? UserRepository();
   final SettingsRepository _settingsRepository = SettingsRepository();
   final TextEditingController _nameCtrl = TextEditingController();
 
   Profile? _profile;
   UserRank? _rank;
   WinStreak? _streak;
-  bool _isLoading = true;
+
+  /// Whether the first read is done. Until then the identity and rank cards
+  /// show bones; a later read keeps the figures on screen.
+  bool _hasLoaded = false;
   bool _isSaving = false;
   bool _isThemeSaving = false;
-  final PremiumRepository _premiumRepository = PremiumRepository();
+  final AccessRepository _access = AccessRepository();
   bool _isSettingsSaving = false;
 
   String _t(String key) => context.read<LanguageProvider>().t(key);
@@ -117,26 +113,48 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
+    // The profile, rank and streak the device holds are on the first frame
+    // (L39); the reads below only bring them up to date.
+    final profile = _userRepository.peekProfile();
+    final rank = _userRepository.peekUserRank();
+    final streak = _userRepository.peekWinStreak();
+    if (profile != null && rank != null && streak != null) {
+      _applyName(profile.profile);
+      _profile = profile.profile;
+      _rank = rank.rank;
+      _streak = streak.streak;
+      _hasLoaded = true;
+    }
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() => _isLoading = true);
-    try {
-      final profile = await _userRepository.getProfile();
-      final rank = await _userRepository.getUserRank();
-      final streak = await _userRepository.getWinStreak();
+  /// Puts [profile]'s name in the field, unless the user has started editing
+  /// it: a refresh landing while they type must not take it back.
+  void _applyName(Profile? profile) {
+    if (_nameCtrl.text == (_profile?.fullName ?? '')) {
       _nameCtrl.text = profile?.fullName ?? '';
+    }
+  }
+
+  Future<void> _load() async {
+    try {
+      // Side by side: none of the three reads waits on another.
+      final (profile, rank, streak) = await (
+        _userRepository.getProfile(),
+        _userRepository.getUserRank(),
+        _userRepository.getWinStreak(),
+      ).wait;
       if (mounted) {
         setState(() {
+          _applyName(profile);
           _profile = profile;
           _rank = rank;
           _streak = streak;
-          _isLoading = false;
+          _hasLoaded = true;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _hasLoaded = true);
     }
   }
 
@@ -151,17 +169,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _showThemePicker() async {
     final themeProvider = context.read<ThemeProvider>();
-    final runtime = await _premiumRepository.getRuntime();
-    final premiumThemeIds = runtime.config.premiumThemes;
+    final entitlements = context.read<EntitlementController>();
+    final config = await _access.fetchConfig();
+    final proThemeIds = config.proThemes;
     final orderedPresets = [...themeProvider.presets]
       ..sort((a, b) {
-        final aPremium = premiumThemeIds.contains(a.id);
-        final bPremium = premiumThemeIds.contains(b.id);
-        if (aPremium == bPremium) {
+        final aPro = proThemeIds.contains(a.id);
+        final bPro = proThemeIds.contains(b.id);
+        if (aPro == bPro) {
           return themeProvider.presets.indexOf(a) -
               themeProvider.presets.indexOf(b);
         }
-        return aPremium ? 1 : -1;
+        return aPro ? 1 : -1;
       });
     final selected = await _showSelectionSheet(
       title: _t('interface_appearance'),
@@ -171,19 +190,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
           _SelectionOption(
             id: preset.id,
             title: _themeDisplayName(preset),
-            subtitle: _themeSubtitle(runtime, preset),
+            subtitle: _themeSubtitle(proThemeIds, preset),
             selected: preset.id == themeProvider.currentPreset.id,
-            isPremium: premiumThemeIds.contains(preset.id),
+            isPro: proThemeIds.contains(preset.id),
+            locked: !isThemeAvailable(preset.id, entitlements.tier, config),
           ),
       ],
     );
 
     if (selected == null || selected == themeProvider.currentPreset.id) return;
 
-    final themeCheck = await _premiumRepository.canUseTheme(selected);
-    if (!themeCheck.allowed) {
+    if (!isThemeAvailable(selected, entitlements.tier, config)) {
       if (!mounted) return;
-      await showPremiumGateDialog(context, themeCheck);
+      await showPaywall(context, feature: PaidFeature.advancedThemes);
       return;
     }
 
@@ -226,16 +245,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  String _themeSubtitle(PremiumRuntime runtime, AppThemePreset preset) {
-    final isPremiumTheme = runtime.config.premiumThemes.contains(preset.id);
-    if (!isPremiumTheme) {
+  String _themeSubtitle(Set<String> proThemeIds, AppThemePreset preset) {
+    if (!proThemeIds.contains(preset.id)) {
       return preset.isDark ? _t('dark_theme') : _t('light_theme');
     }
-    if (runtime.config.launchPremiumLabelsEnabled &&
-        runtime.resolved.launchPremiumActive) {
-      return _t('premium_unlocked_launch');
-    }
-    return _t('premium_theme');
+    return _t('theme_pro_subtitle');
   }
 
   String _themeDisplayName(AppThemePreset preset) {
@@ -305,7 +319,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return _showInfoDialog(
       title: _t('permissions'),
       message:
-          'WakeApp uses Screen Time, notifications, calendar, and photo access only for the features you enable.',
+          _t('l16_privacy_access_note'),
     );
   }
 
@@ -313,7 +327,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return _showInfoDialog(
       title: _t('contact_support'),
       message:
-          'Contact support from the App Store listing or your account email.',
+          _t('l16_contact_support_note'),
     );
   }
 
@@ -322,6 +336,48 @@ class _ProfileScreenState extends State<ProfileScreen> {
   /// (`requestAccountDeletion`) then sign the user out. They can recover by
   /// logging back in within the window. A "Type DELETE" gate plus an optional
   /// reason field guard the action.
+  /// Puts the guided first run back to the beginning.
+  ///
+  /// Confirmed first, and the dialog says plainly what it does *not* touch:
+  /// "reset" next to an account is a word that reads as "delete my things" to
+  /// anyone who has been burned once.
+  Future<void> _replayOnboarding() async {
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (dialogContext) => CupertinoAlertDialog(
+        title: Text(_t('replay_guide'), style: AppTypography.mono),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            _t('replay_guide_hint'),
+            style: AppTypography.mono.copyWith(
+              fontSize: 12,
+              color: AppColors.secondaryLabel,
+            ),
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(_t('cancel')),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(_t('replay_guide_confirm')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await resetOnboarding(context.read<CeoModeProvider>());
+    if (!mounted) return;
+    // Sent home rather than left on this screen: the checklist's first lines
+    // point at controls that live there, and a guide pointing off-screen is
+    // the one thing it must never do.
+    context.go('/home');
+  }
+
   Future<void> _openDataDeletionFlow() async {
     final confirmCtrl = TextEditingController();
     final reasonCtrl = TextEditingController();
@@ -331,8 +387,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) {
-            final canDelete =
-                confirmCtrl.text.trim().toUpperCase() == 'DELETE';
+            final canDelete = confirmCtrl.text.trim().toUpperCase() == 'DELETE';
             return CupertinoAlertDialog(
               title: Text(_t('data_deletion'), style: AppTypography.mono),
               content: Padding(
@@ -477,12 +532,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final focus = context.watch<FocusProvider>();
     final auth = context.watch<AuthProvider>();
     final theme = context.watch<ThemeProvider>();
     final language = context.watch<LanguageProvider>();
     final languageCode = language.languageCode.toLowerCase();
-    final showDebugTools = kDebugMode;
+    // Not kDebugMode: the notifications this section exists to check only
+    // behave for real in a release build on a real phone.
+    final showDebugTools = kDebugToolsEnabled;
+    final godPlan = context.select<EntitlementController, bool>(
+      (access) => access.tier == AccessTier.god,
+    );
+    final pending = !_hasLoaded;
 
     return CupertinoPageScaffold(
       backgroundColor: AppColors.background,
@@ -500,7 +560,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
         trailing: CupertinoButton(
           padding: EdgeInsets.zero,
-          onPressed: _isSaving ? null : _save,
+          // Only once the profile is read: before, or after a failed read,
+          // the field is empty and saving it would erase the name.
+          onPressed: _isSaving || _profile == null ? null : _save,
           child: Text(
             _isSaving ? language.t('saving') : language.t('save'),
             style: AppTypography.mono.copyWith(
@@ -513,287 +575,340 @@ class _ProfileScreenState extends State<ProfileScreen> {
         backgroundColor: AppColors.background,
         border: null,
       ),
-      child: _isLoading
-          ? Center(
-              child: CupertinoActivityIndicator(color: AppColors.primaryOrange),
-            )
-          : SafeArea(
-              child: ListView(
+      child: SafeArea(
+        // The page is known before the profile is read, except the name,
+        // the email and the rank: those are bones until the first read.
+        child: Skeleton(
+          active: pending,
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              GlassCard(
                 padding: const EdgeInsets.all(20),
-                children: [
-                  GlassCard(
-                    padding: const EdgeInsets.all(20),
-                    borderRadius: 20,
-                    showEdgeGlow: false,
-                    gradientColors: [
-                      AppColors.cardBackgroundAlt,
-                      AppColors.cardBase,
-                    ],
-                    border: Border.all(color: AppColors.border, width: 1),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          language.t('display_name'),
-                          style: AppTypography.overline.copyWith(
-                            fontSize: 11,
-                            letterSpacing: 1.5,
-                            color: AppColors.secondaryLabel.withValues(
-                              alpha: 0.55,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Container(
-                          height: 48,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            color: AppColors.inputBackground,
-                            border: Border.all(color: AppColors.inputBorder),
-                          ),
-                          child: CupertinoTextField(
-                            controller: _nameCtrl,
-                            placeholder: language.t('your_name'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            decoration: null,
-                            style: AppTypography.body.copyWith(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w500,
-                              color: AppColors.label,
-                            ),
-                            placeholderStyle: AppTypography.body.copyWith(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w500,
-                              color: AppColors.secondaryLabel.withValues(
-                                alpha: 0.5,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          _profile?.email ?? '-',
-                          style: AppTypography.subhead.copyWith(
-                            fontSize: 13,
-                            color: AppColors.secondaryLabel.withValues(
-                              alpha: 0.6,
-                            ),
-                          ),
-                        ),
-                      ],
+                borderRadius: 20,
+                showEdgeGlow: false,
+                gradientColors: [
+                  AppColors.cardBackgroundAlt,
+                  AppColors.cardBase,
+                ],
+                border: Border.all(color: AppColors.border, width: 1),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      language.t('display_name'),
+                      style: AppTypography.overline.copyWith(
+                        fontSize: 11,
+                        letterSpacing: 1.5,
+                        color: AppColors.secondaryLabel.withValues(alpha: 0.55),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  GlassCard(
-                    padding: const EdgeInsets.all(20),
-                    borderRadius: 20,
-                    showEdgeGlow: false,
-                    gradientColors: [
-                      AppColors.cardBackgroundAlt,
-                      AppColors.cardBase,
-                    ],
-                    border: Border.all(color: AppColors.border, width: 1),
-                    child: Column(
-                      children: [
-                        RankArt(
-                          rankName: _rank?.rankName ?? 'Asleep',
-                          size: RankArtSize.md,
-                          dimension: 84,
-                          fit: BoxFit.contain,
-                        ),
-                        const SizedBox(height: 10),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          child: Row(
-                            children: [
-                              _metric(
-                                'RANK',
-                                RankArt.displayName(
-                                  _rank?.rankName ?? 'Asleep',
-                                ),
-                              ),
-                              _metric('LEVEL', '${_rank?.rankLevel ?? 1}'),
-                              _metric(
-                                'POINTS',
-                                '${_rank?.totalRankPoints ?? 0}',
-                              ),
-                            ],
-                          ),
-                        ),
-                        _divider(),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          child: Row(
-                            children: [
-                              _metric(
-                                language.t('streak'),
-                                '${_streak?.currentStreak ?? 0}d',
-                                valueColor: AppColors.warning,
-                                valueSize: 20,
-                                valueWeight: FontWeight.w700,
-                              ),
-                              _metric(
-                                language.t('rank_best'),
-                                '${_streak?.longestStreak ?? 0}d',
-                                valueSize: 20,
-                                valueWeight: FontWeight.w700,
-                              ),
-                              _metric(
-                                language.t('focus_sessions'),
-                                '${_streak?.totalCompletedSessions ?? 0}',
-                                valueSize: 20,
-                                valueWeight: FontWeight.w700,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  _sectionHeader(language.t('system_preferences')),
-                  const SizedBox(height: 10),
-                  Column(
-                    children: [
-                      _settingRow(
-                        label: language.t('interface_appearance'),
-                        onTap: _isThemeSaving ? null : _showThemePicker,
-                        trailing: _isThemeSaving
-                            ? CupertinoActivityIndicator(
-                                color: AppColors.primaryOrange,
-                              )
-                            : _rowValueChevron(
-                                theme.currentPreset.name.toUpperCase(),
-                              ),
-                      ),
-                      const SizedBox(height: 12),
-                      _settingRow(
-                        label: language.t('language'),
-                        onTap: _isSettingsSaving ? null : _showLanguagePicker,
-                        trailing: _isSettingsSaving
-                            ? CupertinoActivityIndicator(
-                                color: AppColors.primaryOrange,
-                              )
-                            : _rowValueChevron(_languageLabel(languageCode)),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  _sectionHeader(language.t('settings_legal')),
-                  const SizedBox(height: 10),
-                  Column(
-                    children: [
-                      _settingRow(
-                        label: language.t('privacy_policy'),
-                        onTap: _openPrivacyPolicy,
-                        leadingIcon: CupertinoIcons.lock_shield,
-                        trailing: _rowArrow(),
-                      ),
-                      const SizedBox(height: 12),
-                      _settingRow(
-                        label: language.t('permissions'),
-                        onTap: _openPermissionsPolicy,
-                        leadingIcon: CupertinoIcons.hand_raised,
-                        trailing: _rowArrow(),
-                      ),
-                      const SizedBox(height: 12),
-                      _settingRow(
-                        label: language.t('terms_of_use'),
-                        onTap: _openTermsOfUse,
-                        leadingIcon: CupertinoIcons.doc_text,
-                        trailing: _rowArrow(),
-                      ),
-                      const SizedBox(height: 12),
-                      _settingRow(
-                        label: language.t('contact_support'),
-                        onTap: _openContactSupport,
-                        leadingIcon: CupertinoIcons.chat_bubble_text,
-                        trailing: Icon(
-                          CupertinoIcons.doc_on_doc,
-                          size: 16,
-                          color: AppColors.tertiaryLabel.withValues(alpha: 0.6),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      _settingRow(
-                        label: language.t('data_deletion'),
-                        onTap: _openDataDeletionFlow,
-                        leadingIcon: CupertinoIcons.delete,
-                        leadingColor: AppColors.error,
-                        trailing: Icon(
-                          CupertinoIcons.delete,
-                          size: 16,
-                          color: AppColors.error,
-                        ),
-                        isDanger: true,
-                      ),
-                    ],
-                  ),
-                  if (showDebugTools) ...[
-                    const SizedBox(height: 24),
-                    _sectionHeader(language.t('debug')),
                     const SizedBox(height: 10),
-                    CustomPaint(
-                      painter: _DashedBorderPainter(
-                        color: AppColors.borderStrong,
-                        radius: 16,
+                    Container(
+                      height: 48,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: AppColors.inputBackground,
+                        border: Border.all(color: AppColors.inputBorder),
                       ),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(16),
-                          color: AppColors.sectionBackground,
+                      child: BoneSwap(
+                        pending: pending,
+                        bone: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Bone.text(_nameStyle, width: 116),
+                          ),
                         ),
-                        child: Column(
-                          children: [
-                            _settingRow(
-                              label: language.t('database_write_checks'),
-                              onTap: () => context.push('/debug/database'),
-                              leadingIcon: CupertinoIcons.lab_flask,
-                              leadingColor: AppColors.tertiaryLabel,
-                              trailing: Icon(
-                                CupertinoIcons.chevron_right,
-                                size: 16,
-                                color: AppColors.tertiaryLabel.withValues(
-                                  alpha: 0.4,
-                                ),
-                              ),
+                        child: CupertinoTextField(
+                          controller: _nameCtrl,
+                          placeholder: language.t('your_name'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          decoration: null,
+                          style: _nameStyle,
+                          placeholderStyle: _nameStyle.copyWith(
+                            color: AppColors.secondaryLabel.withValues(
+                              alpha: 0.5,
                             ),
-                          ],
+                          ),
                         ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    BoneSwap(
+                      pending: pending,
+                      bone: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Bone.text(_emailStyle, width: 168),
+                      ),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(_profile?.email ?? '-', style: _emailStyle),
                       ),
                     ),
                   ],
-                  const SizedBox(height: 24),
-                  _sectionHeader(language.t('actions')),
-                  const SizedBox(height: 10),
-                  if (AppleReviewCompliance.allowSocialScreenTimeSurfaces) ...[
-                    _actionButton(
-                      label: language.t('open_leaderboard'),
-                      onPressed: () => context.push('/leaderboard'),
+                ),
+              ),
+              const SizedBox(height: 16),
+              GlassCard(
+                padding: const EdgeInsets.all(20),
+                borderRadius: 20,
+                showEdgeGlow: false,
+                gradientColors: [
+                  AppColors.cardBackgroundAlt,
+                  AppColors.cardBase,
+                ],
+                border: Border.all(color: AppColors.border, width: 1),
+                child: Column(
+                  children: [
+                    BoneSwap(
+                      pending: pending,
+                      bone: const SizedBox.square(
+                        dimension: _rankArtSize,
+                        // The medal fills a little less than its box.
+                        child: Center(child: Bone.circle(size: 72)),
+                      ),
+                      child: RankArt(
+                        rankName: _rank?.rankName ?? _t('rank_asleep'),
+                        size: RankArtSize.md,
+                        dimension: _rankArtSize,
+                        fit: BoxFit.contain,
+                      ),
                     ),
                     const SizedBox(height: 10),
-                  ],
-                  SizedBox(
-                    width: double.infinity,
-                    child: CupertinoButton(
+                    Padding(
                       padding: const EdgeInsets.symmetric(vertical: 16),
-                      color: AppColors.error.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(20),
-                      onPressed: () => auth.logout(),
-                      child: NeoMonoText(
-                        language.t('terminate_session'),
-                        fontSize: 14,
-                        color: AppColors.error,
-                        fontWeight: FontWeight.bold,
+                      child: Row(
+                        children: [
+                          _metric(
+                            _t('rank_title').toUpperCase(),
+                            RankArt.displayName(
+                              _rank?.rankName ?? _t('rank_asleep'),
+                            ),
+                            pending: pending,
+                            boneWidth: 66,
+                          ),
+                          _metric(
+                            _t('rank_level').toUpperCase(),
+                            '${_rank?.rankLevel ?? 1}',
+                            pending: pending,
+                            boneWidth: 18,
+                          ),
+                          // The total counts the tasks and habits too, which
+                          // only God opens.
+                          if (godPlan)
+                            _metric(
+                              _t('rank_points').toUpperCase(),
+                              '${_rank?.totalRankPoints ?? 0}',
+                              pending: pending,
+                              boneWidth: 46,
+                            ),
+                        ],
                       ),
                     ),
+                    _divider(),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Row(
+                        children: [
+                          _metric(
+                            language.t('streak'),
+                            '${_streak?.currentStreak ?? 0}d',
+                            valueColor: AppColors.warning,
+                            valueSize: 20,
+                            valueWeight: FontWeight.w700,
+                            pending: pending,
+                            boneWidth: 34,
+                          ),
+                          _metric(
+                            language.t('rank_best'),
+                            '${_streak?.longestStreak ?? 0}d',
+                            valueSize: 20,
+                            valueWeight: FontWeight.w700,
+                            pending: pending,
+                            boneWidth: 40,
+                          ),
+                          _metric(
+                            language.t('blackout_sessions_completed'),
+                            '${_streak?.totalCompletedSessions ?? 0}',
+                            valueSize: 20,
+                            valueWeight: FontWeight.w700,
+                            pending: pending,
+                            boneWidth: 26,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              _sectionHeader(language.t('system_preferences')),
+              const SizedBox(height: 10),
+              Column(
+                children: [
+                  _settingRow(
+                    label: language.t('interface_appearance'),
+                    onTap: _isThemeSaving ? null : _showThemePicker,
+                    trailing: _isThemeSaving
+                        ? CupertinoActivityIndicator(
+                            color: AppColors.primaryOrange,
+                          )
+                        : _rowValueChevron(
+                            theme.currentPreset.name.toUpperCase(),
+                          ),
+                  ),
+                  const SizedBox(height: 12),
+                  _settingRow(
+                    label: language.t('language'),
+                    onTap: _isSettingsSaving ? null : _showLanguagePicker,
+                    trailing: _isSettingsSaving
+                        ? CupertinoActivityIndicator(
+                            color: AppColors.primaryOrange,
+                          )
+                        : _rowValueChevron(_languageLabel(languageCode)),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 24),
+              _sectionHeader(language.t('settings_legal')),
+              const SizedBox(height: 10),
+              Column(
+                children: [
+                  _settingRow(
+                    label: language.t('privacy_policy'),
+                    onTap: _openPrivacyPolicy,
+                    leadingIcon: CupertinoIcons.lock_shield,
+                    trailing: _rowArrow(),
+                  ),
+                  const SizedBox(height: 12),
+                  _settingRow(
+                    label: language.t('permissions'),
+                    onTap: _openPermissionsPolicy,
+                    leadingIcon: CupertinoIcons.hand_raised,
+                    trailing: _rowArrow(),
+                  ),
+                  const SizedBox(height: 12),
+                  _settingRow(
+                    label: language.t('terms_of_use'),
+                    onTap: _openTermsOfUse,
+                    leadingIcon: CupertinoIcons.doc_text,
+                    trailing: _rowArrow(),
+                  ),
+                  const SizedBox(height: 12),
+                  _settingRow(
+                    label: language.t('contact_support'),
+                    onTap: _openContactSupport,
+                    leadingIcon: CupertinoIcons.chat_bubble_text,
+                    trailing: Icon(
+                      CupertinoIcons.doc_on_doc,
+                      size: 16,
+                      color: AppColors.tertiaryLabel.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _settingRow(
+                    label: language.t('data_deletion'),
+                    onTap: _openDataDeletionFlow,
+                    leadingIcon: CupertinoIcons.delete,
+                    leadingColor: AppColors.error,
+                    trailing: Icon(
+                      CupertinoIcons.delete,
+                      size: 16,
+                      color: AppColors.error,
+                    ),
+                    isDanger: true,
+                  ),
+                ],
+              ),
+              if (showDebugTools) ...[
+                const SizedBox(height: 24),
+                _sectionHeader(language.t('debug')),
+                const SizedBox(height: 10),
+                CustomPaint(
+                  painter: _DashedBorderPainter(
+                    color: AppColors.borderStrong,
+                    radius: 16,
+                  ),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      color: AppColors.sectionBackground,
+                    ),
+                    child: Column(
+                      children: [
+                        _settingRow(
+                          label: language.t('database_write_checks'),
+                          onTap: () => context.push('/debug/database'),
+                          leadingIcon: CupertinoIcons.lab_flask,
+                          leadingColor: AppColors.tertiaryLabel,
+                          trailing: Icon(
+                            CupertinoIcons.chevron_right,
+                            size: 16,
+                            color: AppColors.tertiaryLabel.withValues(
+                              alpha: 0.4,
+                            ),
+                          ),
+                        ),
+                        // A route with no door is a route nobody can reach:
+                        // there is no address bar on a phone.
+                        //
+                        _settingRow(
+                          label: 'Notifications (debug)',
+                          onTap: () =>
+                              context.push('/debug/notifications'),
+                          leadingIcon: CupertinoIcons.bell_circle,
+                          leadingColor: AppColors.tertiaryLabel,
+                          trailing: Icon(
+                            CupertinoIcons.chevron_right,
+                            size: 16,
+                            color: AppColors.tertiaryLabel.withValues(
+                              alpha: 0.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 24),
+              _sectionHeader(language.t('actions')),
+              const SizedBox(height: 10),
+              _actionButton(
+                label: language.t('replay_guide'),
+                onPressed: () => unawaited(_replayOnboarding()),
+              ),
+              const SizedBox(height: 10),
+              if (AppleReviewCompliance.allowSocialScreenTimeSurfaces) ...[
+                _actionButton(
+                  label: language.t('open_leaderboard'),
+                  onPressed: () => context.push('/leaderboard'),
+                ),
+                const SizedBox(height: 10),
+              ],
+              SizedBox(
+                width: double.infinity,
+                child: CupertinoButton(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  color: AppColors.error.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(20),
+                  onPressed: () => auth.logout(),
+                  child: NeoMonoText(
+                    language.t('terminate_session'),
+                    fontSize: 14,
+                    color: AppColors.error,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -872,13 +987,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _divider() => Container(height: 1, color: AppColors.border);
 
+  /// One figure of the rank card under its label. While [pending] the label is
+  /// there and the figure is a bone [boneWidth] wide.
   Widget _metric(
     String label,
     String value, {
     Color? valueColor,
     double valueSize = 18,
     FontWeight valueWeight = FontWeight.w600,
+    bool pending = false,
+    double boneWidth = 40,
   }) {
+    final valueStyle = AppTypography.title3.copyWith(
+      fontSize: valueSize,
+      fontWeight: valueWeight,
+      color: valueColor ?? AppColors.label,
+    );
     return Expanded(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -892,12 +1016,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           ),
           const SizedBox(height: 6),
-          Text(
-            value,
-            style: AppTypography.title3.copyWith(
-              fontSize: valueSize,
-              fontWeight: valueWeight,
-              color: valueColor ?? AppColors.label,
+          BoneSwap(
+            pending: pending,
+            bone: Align(
+              alignment: Alignment.centerLeft,
+              child: Bone.text(valueStyle, width: boneWidth),
+            ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(value, style: valueStyle),
             ),
           ),
         ],
@@ -1050,7 +1177,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                                  if (option.isPremium) ...[
+                                  if (option.isPro) ...[
                                     const SizedBox(width: 8),
                                     Container(
                                       padding: const EdgeInsets.symmetric(
@@ -1066,14 +1193,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                           color: AppColors.activeBorder,
                                         ),
                                       ),
-                                      child: Text(
-                                        'PREMIUM',
-                                        style: AppTypography.caption2.copyWith(
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.w700,
-                                          color: AppColors.accent,
-                                          letterSpacing: 0.5,
-                                        ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (option.locked) ...[
+                                            Icon(
+                                              CupertinoIcons.lock_fill,
+                                              size: 9,
+                                              color: AppColors.accent,
+                                            ),
+                                            const SizedBox(width: 3),
+                                          ],
+                                          Text(
+                                            _t('theme_pro_badge'),
+                                            style: AppTypography.caption2
+                                                .copyWith(
+                                                  fontSize: 9,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: AppColors.accent,
+                                                  letterSpacing: 0.5,
+                                                ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ],
@@ -1235,6 +1376,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 }
+
+const double _rankArtSize = 84;
+
+TextStyle get _nameStyle => AppTypography.body.copyWith(
+  fontSize: 16,
+  fontWeight: FontWeight.w500,
+  color: AppColors.label,
+);
+
+TextStyle get _emailStyle => AppTypography.subhead.copyWith(
+  fontSize: 13,
+  color: AppColors.secondaryLabel.withValues(alpha: 0.6),
+);
 
 class _PressScale extends StatefulWidget {
   final Widget child;

@@ -55,6 +55,37 @@ class ParetoTask {
     required this.createdAt,
   });
 
+  /// How much this task matters, 0–4.
+  ///
+  /// Lives on the model rather than in the Tasks screen, where it used to be
+  /// private. The notification that chases a neglected task has to agree with
+  /// the matrix the user sees about what "important" means — two copies of this
+  /// switch would be two definitions of the product's central idea, drifting
+  /// apart the first time a level is renamed.
+  ///
+  /// Both spellings of each level are accepted because both are in the data:
+  /// the picker writes one set, older rows carry the other.
+  int get importanceWeight {
+    switch ((importanceLevel ?? '').toLowerCase()) {
+      case 'crucial':
+      case 'critical':
+        return 4;
+      case 'essential':
+      case 'high':
+        return 3;
+      case 'average':
+      case 'medium':
+        return 2;
+      case 'low':
+        return 1;
+      default:
+        return 0;
+    }
+  }
+
+  /// The top two levels — the half of the matrix the user is told to protect.
+  bool get isImportant => importanceWeight >= 3;
+
   factory ParetoTask.fromJson(Map<String, dynamic> json) {
     return ParetoTask(
       id: json['id'],

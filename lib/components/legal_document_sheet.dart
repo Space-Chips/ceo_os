@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/providers/language_overrides.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 
@@ -8,69 +9,74 @@ class LegalDocumentSheet {
   const LegalDocumentSheet._();
 
   static Future<void> showPrivacyPolicy(BuildContext context, {bool isFr = false}) async {
-    final title = isFr ? 'Politique de confidentialité' : 'Privacy Policy';
-    final sections = const <_LegalSection>[
-      _LegalSection(
-        'Information We Collect',
-        'We collect the account details required to sign you in and operate the product, including your email address, profile name, authentication identifiers, habits, tasks, calendar events created inside WakeApp, focus sessions, selected blocked apps and websites, settings, rank and streak history, and billing status needed to unlock Premium.',
-      ),
-      _LegalSection(
-        'How Data Is Used',
-        'Data is used to authenticate your account, sync your data across your devices, run focus protections, restore purchases, and provide support when you contact us. On iPhone, Screen Time / Family Controls activity and device usage data stay on-device and are not synced, exported, or shared beyond the individual user. On Android, blocking and daily-limit enforcement use on-device permission flows such as Accessibility and Usage Access, and are not used for ads or unrelated analytics. Personal data is not sold to third parties.',
-      ),
-      _LegalSection(
-        'Third-Party Services',
-        'WakeApp uses Supabase for account, database, and cloud sync infrastructure, Google Sign-In when you choose Google authentication, RevenueCat plus Apple or Google Play for subscription and purchase status, and platform system frameworks for blocking, widgets, notifications, and scheduling. These services process only the data needed to provide their part of the product.',
-      ),
-      _LegalSection(
-        'Storage and Security',
-        'Productivity records and account settings may be stored in Supabase to support sync and continuity. On iPhone, Screen Time / Family Controls selections, schedules, limits, and activity data remain local to the device. On Android, selected app and website protections are enforced on-device, and usage measurements used for daily limits are not used for ads or unrelated profiling. Row-level security is used so users can only access records they own. Purchase state may also be synced from RevenueCat to determine Premium access.',
-      ),
-      _LegalSection(
-        'Your Rights',
-        'You can update profile information inside the app and permanently delete your account from the settings area. Account deletion is irreversible and removes the associated cloud data we control.',
-      ),
+    String t(String key) => _text(key, isFr: isFr);
+
+    final sections = <_LegalSection>[
+      _LegalSection(t('l13_priv_collect_title'), t('l13_priv_collect_body')),
+      _LegalSection(t('l13_priv_use_title'), t('l13_priv_use_body')),
+      _LegalSection(t('l13_priv_third_title'), t('l13_priv_third_body')),
+      _LegalSection(t('l13_priv_storage_title'), t('l13_priv_storage_body')),
+      _LegalSection(t('l13_priv_rights_title'), t('l13_priv_rights_body')),
     ];
 
-    await _show(context, title: title, subtitle: isFr ? 'Dernière mise à jour : Déc 2025' : 'Last updated: Dec 2025', sections: sections);
+    await _show(
+      context,
+      title: t('l13_privacy_title'),
+      subtitle: t('l13_legal_updated'),
+      sections: sections,
+    );
   }
 
   static Future<void> showTermsOfUse(BuildContext context, {bool isFr = false}) async {
-    final storeName = switch (defaultTargetPlatform) {
-      TargetPlatform.android => 'Google Play',
-      TargetPlatform.iOS => 'App Store',
-      _ => 'the store',
+    final platform = switch (defaultTargetPlatform) {
+      TargetPlatform.iOS => 'ios',
+      TargetPlatform.android => 'android',
+      _ => 'other',
     };
-    final subscriptionSettingsLabel = switch (defaultTargetPlatform) {
-      TargetPlatform.android => 'Google Play subscription settings',
-      TargetPlatform.iOS => 'Apple ID subscription settings',
-      _ => 'your store subscription settings',
+    final vars = {
+      'store': _text('l13_store_$platform', isFr: isFr),
+      'settings': _text('l13_settings_$platform', isFr: isFr),
+      'account': _text('l13_account_$platform', isFr: isFr),
     };
-    final title = isFr ? "Conditions d'utilisation" : 'Terms of Use';
+    String t(String key) => _text(key, isFr: isFr, vars: vars);
+
     final sections = <_LegalSection>[
-      const _LegalSection(
-        'Acceptance',
-        'Using this app means you accept the terms and operate within lawful use.',
-      ),
-      const _LegalSection(
-        'Account Responsibility',
-        'You are responsible for the confidentiality of your account credentials and activities under your account.',
-      ),
-      const _LegalSection(
-        'Service Availability',
-        'Service may occasionally be interrupted for maintenance, updates, or infrastructure events.',
-      ),
-      _LegalSection(
-        'Subscriptions',
-        'Premium subscriptions and purchases are processed by $storeName and may renew automatically unless canceled in your $subscriptionSettingsLabel. Purchase restoration is available from the Premium paywall.',
-      ),
-      const _LegalSection(
-        'Termination',
-        'Accounts may be suspended for terms violations. Users can also terminate their account through deletion flow.',
-      ),
+      _LegalSection(t('l13_terms_accept_title'), t('l13_terms_accept_body')),
+      _LegalSection(t('l13_terms_account_title'), t('l13_terms_account_body')),
+      _LegalSection(t('l13_terms_avail_title'), t('l13_terms_avail_body')),
+      _LegalSection(t('l13_terms_subs_title'), t('l13_terms_subs_body')),
+      _LegalSection(t('l13_terms_end_title'), t('l13_terms_end_body')),
     ];
 
-    await _show(context, title: title, subtitle: isFr ? 'Dernière mise à jour : Déc 2025' : 'Last updated: Dec 2025', sections: sections);
+    await _show(
+      context,
+      title: t('l13_terms_title'),
+      subtitle: t('l13_legal_updated'),
+      sections: sections,
+    );
+  }
+
+  /// Prix des formules, en euros (France). Ce sont des données, pas du texte :
+  /// les phrases qui les entourent sont dans le bloc L13 de language_overrides.
+  static const _prices = <String, String>{
+    'pro_month': '5,99 €',
+    'pro_week': '1,99 €',
+    'god_month': '12,99 €',
+    'god_week': '3,99 €',
+  };
+
+  /// Lit une phrase du bloc L13 dans la langue choisie, puis remplace les
+  /// `{clés}` par les prix et les noms de boutique.
+  static String _text(
+    String key, {
+    required bool isFr,
+    Map<String, String> vars = const {},
+  }) {
+    var value = kTranslationOverrides[isFr ? 'fr' : 'en']?[key] ?? key;
+    for (final entry in {..._prices, ...vars}.entries) {
+      value = value.replaceAll('{${entry.key}}', entry.value);
+    }
+    return value;
   }
 
   static Future<void> _show(

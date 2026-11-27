@@ -3,7 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config/apple_review_compliance.dart';
 import '../models/insights_models.dart';
-import '../config/apple_review_compliance.dart';
+import '../services/offline_cache.dart';
 import '../services/supabase_service.dart';
 import '../utils/app_logger.dart';
 
@@ -66,12 +66,14 @@ class InsightsRepository {
     }
   }
 
-  Future<Map<String, dynamic>?> _fetchOptionalAdvancedDaily(String today) async {
+  Future<Map<String, dynamic>?> _fetchOptionalAdvancedDaily(
+    String today,
+  ) async {
     try {
       final response = await _client
           .from('advanced_daily_stats')
           .select(
-            'attention_score, deep_work_time_minutes, focus_sessions_completed, focus_sessions_broken, ceo_sessions_broken, distractions_blocked, time_recovered_minutes',
+            'attention_score, deep_work_time_minutes, ceo_sessions_completed, focus_sessions_broken, ceo_sessions_broken, distractions_blocked, time_recovered_minutes',
           )
           .eq('created_by', _currentUserId)
           .eq('date', today)
@@ -137,7 +139,27 @@ class InsightsRepository {
     }
   }
 
+  static const String _snapshotKey = 'dashboard_snapshot_v1';
+
+  /// The snapshot a new account starts with (see [OfflineCache]).
+  static Map<String, Map<String, dynamic>> get deviceCopyRecords => {
+    _snapshotKey: DashboardSnapshot.empty.toJson(),
+  };
+
+  /// The last snapshot the device holds, for a page's first frame (L39). Null
+  /// when it holds none.
+  DashboardSnapshot? peekDashboardSnapshot() {
+    final held = OfflineCache.peekMap(_snapshotKey);
+    if (held == null) return null;
+    try {
+      return DashboardSnapshot.fromJson(held);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<DashboardSnapshot> getDashboardSnapshot() async {
+    final owner = OfflineCache.owner;
     try {
       final now = DateTime.now();
       final today = DateFormat('yyyy-MM-dd').format(now);
@@ -172,8 +194,11 @@ class InsightsRepository {
           .lte('date', today)
           .order('date', ascending: false);
 
-      final focusFuture = _client
-          .from('focus_sessions')
+      // Blackout sessions, not Focus: Focus is gone and its table is frozen.
+      // This is a rolling 7-day window, so the transition costs at most one
+      // week of history rather than needing the Focus rows unioned in.
+      final blackoutFuture = _client
+          .from('ceo_mode_sessions')
           .select('duration_minutes, completed, start_time')
           .eq('created_by', _currentUserId)
           .eq('completed', true)
@@ -208,7 +233,7 @@ class InsightsRepository {
         habitsFuture,
         habitCompletionsTodayFuture,
         habitCompletionsRangeFuture,
-        focusFuture,
+        blackoutFuture,
         eventsFuture,
         rankFuture,
         percentileFuture,
@@ -221,7 +246,8 @@ class InsightsRepository {
           .cast<Map<String, dynamic>>();
       final habitCompletionsRange = (results[2] as List)
           .cast<Map<String, dynamic>>();
-      final focusSessions = (results[3] as List).cast<Map<String, dynamic>>();
+      final blackoutSessions = (results[3] as List)
+          .cast<Map<String, dynamic>>();
       final events = (results[4] as List).cast<Map<String, dynamic>>();
       final rank = results[5] as Map<String, dynamic>?;
       final percentile = results[6] as Map<String, dynamic>?;
@@ -232,11 +258,13 @@ class InsightsRepository {
           .where((t) => (t['completed'] as bool?) ?? false)
           .length;
       final crucialTasks = tasks.where(
-        (t) => ((t['importance_level'] as String?) ?? '').toLowerCase() == 'crucial',
+        (t) =>
+            ((t['importance_level'] as String?) ?? '').toLowerCase() ==
+            'crucial',
       );
-      final crucialTasksCompleted = crucialTasks.where(
-        (t) => (t['completed'] as bool?) ?? false,
-      ).length;
+      final crucialTasksCompleted = crucialTasks
+          .where((t) => (t['completed'] as bool?) ?? false)
+          .length;
       final estimatedTaskMinutesPlanned = tasks.fold<int>(
         0,
         (sum, task) => sum + _estimatedTaskMinutes(task),
@@ -261,7 +289,7 @@ class InsightsRepository {
         }
       }
 
-      final focusMinutes = focusSessions.fold<int>(
+      final blackoutMinutes = blackoutSessions.fold<int>(
         0,
         (sum, s) => sum + ((s['duration_minutes'] as num?)?.toInt() ?? 0),
       );
@@ -280,10 +308,11 @@ class InsightsRepository {
           .length;
       final weeklyHabitCompletionRate = habits.isEmpty
           ? 0.0
-          : (habitCompletionsRange.length / (habits.length * 7)).clamp(0, 1)
-              .toDouble();
+          : (habitCompletionsRange.length / (habits.length * 7))
+                .clamp(0, 1)
+                .toDouble();
 
-      return DashboardSnapshot(
+      final snapshot = DashboardSnapshot(
         totalTasks: tasks.length,
         completedTasks: completedTasks,
         crucialTasksTotal: crucialTasks.length,
@@ -297,13 +326,17 @@ class InsightsRepository {
         weeklyHabitCompletionRate: weeklyHabitCompletionRate,
         activeHabitDays: activeHabitDays,
         currentHabitStreak: streak,
-        bestHabitStreak: (advancedLifetime?['highest_streak_ever'] as num?)?.toInt() ?? streak,
-        totalFocusMinutes7d: focusMinutes,
-        focusSessions7d: focusSessions.length,
-        attentionScoreToday: (advancedDaily?['attention_score'] as num?)?.toInt() ?? 0,
-        deepWorkMinutesToday: (advancedDaily?['deep_work_time_minutes'] as num?)?.toInt() ?? 0,
-        focusSessionsCompletedToday:
-            (advancedDaily?['focus_sessions_completed'] as num?)?.toInt() ?? 0,
+        bestHabitStreak:
+            (advancedLifetime?['highest_streak_ever'] as num?)?.toInt() ??
+            streak,
+        totalBlackoutMinutes7d: blackoutMinutes,
+        blackoutSessions7d: blackoutSessions.length,
+        attentionScoreToday:
+            (advancedDaily?['attention_score'] as num?)?.toInt() ?? 0,
+        deepWorkMinutesToday:
+            (advancedDaily?['deep_work_time_minutes'] as num?)?.toInt() ?? 0,
+        blackoutSessionsCompletedToday:
+            (advancedDaily?['ceo_sessions_completed'] as num?)?.toInt() ?? 0,
         earlyExitsToday:
             ((advancedDaily?['focus_sessions_broken'] as num?)?.toInt() ?? 0) +
             ((advancedDaily?['ceo_sessions_broken'] as num?)?.toInt() ?? 0),
@@ -318,8 +351,16 @@ class InsightsRepository {
         percentile: (percentile?['percentile'] as num?)?.toInt() ?? 0,
         insights: [],
       );
+      await OfflineCache.writeMap(
+        _snapshotKey,
+        snapshot.toJson(),
+        owner: owner,
+      );
+      return snapshot;
     } catch (e) {
       AppLogger.error('Error building dashboard snapshot.', e);
+      final held = peekDashboardSnapshot();
+      if (held != null) return held;
       return const DashboardSnapshot(
         totalTasks: 0,
         completedTasks: 0,
@@ -335,11 +376,11 @@ class InsightsRepository {
         activeHabitDays: 0,
         currentHabitStreak: 0,
         bestHabitStreak: 0,
-        totalFocusMinutes7d: 0,
-        focusSessions7d: 0,
+        totalBlackoutMinutes7d: 0,
+        blackoutSessions7d: 0,
         attentionScoreToday: 0,
         deepWorkMinutesToday: 0,
-        focusSessionsCompletedToday: 0,
+        blackoutSessionsCompletedToday: 0,
         earlyExitsToday: 0,
         distractionsBlockedToday: 0,
         recoveredTimeMinutesToday: 0,

@@ -42,15 +42,14 @@ class AppBlockEngine(
                 if (matchedExceededDomain != null) {
                     return BlockDecision.BlockUrl(matchedExceededDomain, "daily_limit")
                 }
+                if (state.adultShieldEnabled && AdultDomainList.matches(domain)) {
+                    return BlockDecision.BlockUrl(domain, "adult_content")
+                }
             }
         }
 
         if (state.blackoutEnabled && !state.blackoutAllowedPackages.contains(packageName)) {
             return BlockDecision.BlockApp(packageName, "blackout")
-        }
-
-        if (state.focusEnabled && state.focusBlockedPackages.contains(packageName)) {
-            return BlockDecision.BlockApp(packageName, "focus")
         }
 
         if (state.exceededPackages.contains(packageName)) {

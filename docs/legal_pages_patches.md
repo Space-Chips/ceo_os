@@ -1,23 +1,31 @@
 # Patches à appliquer sur the-wakeapp.com/privacy et /terms
 
-## Privacy Policy — 3 modifs
+## Privacy Policy — 4 modifs
 
 ### 1. Date en haut
 Remplace :
 > Last updated: March 2026
 
-Par :
-> Last updated: 28 May 2026
+Par la date de mise en ligne (même date que dans l'app, « Last updated: Oct 2026 » au plus tôt) :
+> Last updated: <date de mise en ligne>, par ex. October 2026
 
 ### 2. Section 6 — ajouter Resend
 Dans la liste "Third Parties and Service Providers", ajouter avant Apple :
-> **Resend** — used to send transactional emails such as account confirmation, password reset, and notifications.
+> **Resend** — used to send transactional emails such as account confirmation, sign-in codes, and password reset.
 
 ### 3. Section 12 — préciser l'âge
 Remplace la section 12 par :
 > **12. Children**
 >
 > WakeApp is not intended for users under 13 years of age. We do not knowingly collect personal data from children under 13. If you believe a child has created an account, contact us at timofrmac@gmail.com and we will delete the account and associated data within 7 days.
+
+---
+
+### 4. Section de collecte (« Information We Collect »)
+Remplace le paragraphe qui liste les données collectées par :
+> We collect the account details required to sign you in and operate the product: your email address, profile name, authentication identifiers, habits, tasks, calendar events you create in WakeApp, Blackout sessions (start time and duration), settings, rank and streak history, and the subscription status and plan (Pro or God) that unlock features. Screen Time selections (apps and websites) and Screen Time usage data are not part of this collection.
+
+Le paragraphe précédent citait « selected blocked apps and websites » comme donnée collectée : c'est faux pour iPhone, ces sélections restent sur l'appareil.
 
 ---
 
@@ -34,9 +42,20 @@ Dans tout le document, remplace **"WakeApp (CEO OS)"** par juste **"WakeApp"**. 
 
 ### C. Remplacer la section 4 (Premium Subscriptions) par :
 
-> **4. Premium Subscriptions**
+> **4. Subscriptions**
 >
-> Some features of WakeApp require a Premium subscription. Subscriptions are managed through Apple's App Store and auto-renew unless cancelled at least 24 hours before the end of the current billing period. You can manage or cancel your subscription at any time through your Apple account settings (Settings → Apple ID → Subscriptions).
+> WakeApp is free with Screen Time and one Blackout session a day of up to 30 minutes. Pro and God are auto-renewable subscriptions billed through the App Store:
+>
+> - **Pro**: €5.99 per month or €1.99 per week. Unlimited Blackout, advanced stats on your Blackout sessions, and advanced themes.
+> - **God**: €12.99 per month or €3.99 per week. Everything in Pro, plus Notes, To-Do, Habits, Schedule, Dashboard, and all home screen widgets.
+>
+> God includes a 14-day free trial for new subscribers, offered once per Apple ID. At the end of the trial, God is charged automatically unless you cancel at least 24 hours before it ends. Pro has no trial.
+>
+> Each subscription renews automatically at the end of each period, at the price shown, unless you cancel at least 24 hours before the period ends. Cancelling stops renewal: you keep access until the end of the period you have already paid for. You can manage or cancel your subscription at any time through your Apple account settings (Settings → Apple ID → Subscriptions).
+>
+> Changing plan within the subscription: moving from Pro to God takes effect immediately, and Apple calculates the prorated difference. Moving from God to Pro takes effect at the next renewal.
+>
+> The prices above are in euros, for France. The App Store shows prices in your currency.
 >
 > We may modify the price of future subscription renewals with at least 30 days notice. Continued use of the subscription after a price change constitutes acceptance of the new price.
 >
@@ -77,9 +96,10 @@ Dans tout le document, remplace **"WakeApp (CEO OS)"** par juste **"WakeApp"**. 
 1. [ ] Mettre à jour la date sur les deux pages
 2. [ ] Privacy : ajouter Resend (section 6)
 3. [ ] Privacy : remplacer section 12
+3bis. [ ] Privacy : remplacer la section de collecte (« Information We Collect », patch 4)
 4. [ ] Terms : remplacer "WakeApp (CEO OS)" partout
 5. [ ] Terms : ajouter section "2bis Eligibility"
-6. [ ] Terms : remplacer section 4 (Premium Subscriptions)
+6. [ ] Terms : remplacer section 4 (Subscriptions, 3 plans : Pro et God)
 7. [ ] Terms : ajouter section "6bis Acceptable Use"
 8. [ ] Terms : ajouter section "8bis Governing Law"
 9. [ ] Terms : enrichir section 3 (Accounts) avec deletion paragraph

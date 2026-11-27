@@ -4,19 +4,15 @@ import 'package:live_activities/live_activities.dart';
 
 import '../utils/app_logger.dart';
 
-/// Type of session displayed on the Live Activity.
-enum LiveActivitySession { focus, blackout }
-
-/// Wrapper around the `live_activities` plugin to start/update/end
-/// the lockscreen + Dynamic Island activity for Focus and Blackout sessions.
+/// Keeps the running Blackout session visible on the Lock Screen, in the
+/// banner, and in the Dynamic Island — the way a music player stays visible
+/// while it plays.
 ///
-/// iOS-only (ActivityKit). All methods are no-ops on other platforms.
+/// iOS-only (ActivityKit). Every method is a no-op elsewhere.
 ///
-/// Setup checklist (see ios/LiveActivityExtension/README.md):
-/// 1. Add a Widget Extension target in Xcode named `LiveActivityExtension`.
-/// 2. Link the prepared Swift files under `ios/LiveActivityExtension/`.
-/// 3. Set the App Group both on Runner and on the extension target so the
-///    plugin can share state.
+/// The widget that renders this lives in `ios/LiveActivityExtension/`; its
+/// README documents the contract with the `live_activities` plugin (the
+/// attributes type name, and the App Group the payload travels through).
 class LiveActivityService {
   LiveActivityService._();
   static final LiveActivityService instance = LiveActivityService._();
@@ -24,13 +20,19 @@ class LiveActivityService {
   final LiveActivities _plugin = LiveActivities();
   bool _initialized = false;
 
-  // App Group used by both Runner and the Widget Extension. Keep this in sync
-  // with Signing & Capabilities → App Groups in Xcode (matches the bundle
-  // identifier namespace `com.wakeapp.ceoos`).
+  // ActivityKit outlives the process: an activity started before the app was
+  // killed is still on the Lock Screen when it comes back, while `_activityId`
+  // is not. So the first start of each process clears whatever the system
+  // still holds before showing the session it is about to restore — otherwise
+  // the user ends up with two banners for one session.
+  bool _reconciledWithSystem = false;
+
+  // App Group shared with the Widget Extension. Keep in sync with
+  // `sessionAppGroupId` in ios/LiveActivityExtension/LiveActivityAttributes.swift
+  // and with Signing & Capabilities → App Groups in Xcode.
   static const String _appGroupId = 'group.com.wakeapp.ceoos.liveactivity';
 
-  // Active activity identifiers, keyed by session type so we can update/end them.
-  final Map<LiveActivitySession, String> _activeIds = {};
+  String? _activityId;
 
   bool get _isSupported => Platform.isIOS;
 
@@ -44,13 +46,12 @@ class LiveActivityService {
     }
   }
 
-  /// Start a Live Activity for the given session.
+  /// Show the running session.
   ///
   /// [endAt] is the absolute moment the session is scheduled to end — the
-  /// SwiftUI widget uses it with `Text(timerInterval:...)` to render a live
-  /// countdown without needing per-second updates.
+  /// widget feeds it to `Text(timerInterval:)`, which ticks on-device, so no
+  /// update ever has to be pushed while the session runs.
   Future<void> start({
-    required LiveActivitySession session,
     required String title,
     required DateTime startAt,
     required DateTime endAt,
@@ -60,55 +61,45 @@ class LiveActivityService {
     if (!_initialized) return;
 
     try {
-      // End any prior activity of the same kind to avoid duplicates.
-      final prior = _activeIds.remove(session);
+      if (!_reconciledWithSystem) {
+        _reconciledWithSystem = true;
+        try {
+          await _plugin.endAllActivities();
+        } catch (_) {}
+        _activityId = null;
+      }
+
+      final prior = _activityId;
+      _activityId = null;
       if (prior != null) {
         await _plugin.endActivity(prior);
       }
 
-      final activityId =
-          '${session.name}_${DateTime.now().millisecondsSinceEpoch}';
+      final activityId = 'blackout_${DateTime.now().millisecondsSinceEpoch}';
       final payload = <String, dynamic>{
-        'sessionType': session.name,
         'title': title,
         'startAtMs': startAt.millisecondsSinceEpoch,
         'endAtMs': endAt.millisecondsSinceEpoch,
       };
-      final result = await _plugin.createActivity(activityId, payload);
+      // Asking for a push token on a build without the APNs entitlement is a
+      // way to fail the whole request, and the countdown needs no push.
+      final result = await _plugin.createActivity(
+        activityId,
+        payload,
+        iOSEnableRemoteUpdates: false,
+      );
       // The plugin returns either the same id or a platform-generated one.
-      _activeIds[session] = result ?? activityId;
+      _activityId = result ?? activityId;
     } catch (e) {
       AppLogger.error('Failed to start Live Activity.', e);
     }
   }
 
-  /// Push an update to an existing Live Activity. Generally only needed when
-  /// the *endAt* changes (e.g. user paused/resumed); the timer widget itself
-  /// counts down without any extra push.
-  Future<void> update({
-    required LiveActivitySession session,
-    required DateTime endAt,
-    String? title,
-  }) async {
+  /// End and dismiss the session currently shown.
+  Future<void> end() async {
     if (!_isSupported) return;
-    final id = _activeIds[session];
-    if (id == null) return;
-    try {
-      final payload = <String, dynamic>{
-        'sessionType': session.name,
-        'endAtMs': endAt.millisecondsSinceEpoch,
-        if (title != null) 'title': title,
-      };
-      await _plugin.updateActivity(id, payload);
-    } catch (e) {
-      AppLogger.error('Failed to update Live Activity.', e);
-    }
-  }
-
-  /// End and dismiss the Live Activity for the given session.
-  Future<void> end(LiveActivitySession session) async {
-    if (!_isSupported) return;
-    final id = _activeIds.remove(session);
+    final id = _activityId;
+    _activityId = null;
     if (id == null) return;
     try {
       await _plugin.endActivity(id);
@@ -117,15 +108,20 @@ class LiveActivityService {
     }
   }
 
-  /// End every tracked activity (e.g. on user logout or hard reset).
-  Future<void> endAll() async {
+  /// Dismiss whatever the system is still showing, tracked or not.
+  ///
+  /// Used when the app comes back with no session to restore: the process that
+  /// started the activity is gone, so nothing else can end it.
+  Future<void> endOrphans() async {
     if (!_isSupported) return;
-    final ids = List<String>.from(_activeIds.values);
-    _activeIds.clear();
-    for (final id in ids) {
-      try {
-        await _plugin.endActivity(id);
-      } catch (_) {}
+    await _ensureInit();
+    if (!_initialized) return;
+    _reconciledWithSystem = true;
+    _activityId = null;
+    try {
+      await _plugin.endAllActivities();
+    } catch (e) {
+      AppLogger.error('Failed to clear orphan Live Activities.', e);
     }
   }
 }

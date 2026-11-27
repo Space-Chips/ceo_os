@@ -5,6 +5,7 @@ import ManagedSettings
 import DeviceActivity
 import SwiftUI
 import UserNotifications
+import StoreKit
 import ObjectiveC.runtime
 #if canImport(adaptive_platform_ui)
 import adaptive_platform_ui
@@ -12,8 +13,17 @@ import adaptive_platform_ui
 #if canImport(app_links)
 import app_links
 #endif
+#if canImport(connectivity_plus)
+import connectivity_plus
+#endif
+#if canImport(flutter_app_group_directory)
+import flutter_app_group_directory
+#endif
 #if canImport(flutter_local_notifications)
 import flutter_local_notifications
+#endif
+#if canImport(flutter_timezone)
+import flutter_timezone
 #endif
 #if canImport(google_sign_in_ios)
 import google_sign_in_ios
@@ -24,8 +34,17 @@ import home_widget
 #if canImport(image_picker_ios)
 import image_picker_ios
 #endif
+#if canImport(in_app_review)
+import in_app_review
+#endif
+#if canImport(live_activities)
+import live_activities
+#endif
 #if canImport(path_provider_foundation)
 import path_provider_foundation
+#endif
+#if canImport(permission_handler_apple)
+import permission_handler_apple
 #endif
 #if canImport(purchases_flutter)
 import purchases_flutter
@@ -153,18 +172,31 @@ public class FocusEngine: NSObject {
     private let center = AuthorizationCenter.shared
     private let deviceActivityCenter = DeviceActivityCenter()
     private let notificationCenter = UNUserNotificationCenter.current()
-    private let plansStorageKey = "planned_focus_sessions_v1"
     private let selectionStorageKey = "focus_selection_json_v1"
     private let focusEnabledStorageKey = "focus_shield_enabled_v1"
     private let scheduledFocusEnabledStorageKey = "scheduled_focus_enabled_v1"
     private let classicSelectionStorageKey = "classic_selection_payloads_v1"
     private let classicEnabledStorageKey = "classic_shield_enabled_v1"
+    private let adultShieldEnabledStorageKey = "classic_adult_shield_enabled_v1"
     private let classicPauseSelectionStorageKey = "classic_pause_selection_payloads_v1"
     private let classicPauseEnabledStorageKey = "classic_pause_enabled_v1"
+    /// The pause shield's own store, so the extension can start and lift it
+    /// without rebuilding the classic rules. The name is shared with
+    /// FocusActivityMonitorExtension.swift.
+    private let classicPauseStoreName = "classic_pause"
     private let classicRestPeriodsStorageKey = "classic_rest_periods_v1"
     private let classicDailyLimitEntriesStorageKey = "classic_daily_limit_entries_v1"
     private let classicDailyLimitTriggeredIdsStorageKey = "classic_daily_limit_triggered_ids_v1"
+    private let classicDailyLimitConsumedStorageKey = "classic_daily_limit_consumed_v1"
     private let ceoEnabledStorageKey = "ceo_shield_enabled_v1"
+    /// Blackout's restrictions live in their own named store. iOS combines the
+    /// shields of every store, so the classic rules never have to be rebuilt to
+    /// make room for Blackout, and the DeviceActivity extension lifts Blackout by
+    /// clearing this store alone. The name is shared with
+    /// FocusActivityMonitorExtension.swift.
+    private let ceoBlackoutStoreName = "ceo_blackout"
+    private let ceoBlackoutActivityName = "ceo_blackout_activity"
+    private let ceoBlackoutEndedAtStorageKey = "ceo_blackout_ended_at_v1"
     private let classicWebsiteDomainsStorageKey = "classic_website_domains_v1"
     private let classicPauseWebsiteDomainsStorageKey =
         "classic_pause_website_domains_v1"
@@ -192,6 +224,19 @@ public class FocusEngine: NSObject {
     private let classicRestActivityPrefix = "classic_rest_activity_"
     private let classicDailyLimitActivityPrefix = "classic_daily_limit_activity_"
     private let classicDailyLimitEventPrefix = "classic_daily_limit_event_"
+    /// Fires shortly before the daily allowance runs out. Distinct prefix so the
+    /// extension warns instead of shielding.
+    private let classicDailyLimitWarnEventPrefix = "classic_daily_limit_warn_"
+
+    /// How many minutes of allowance are left when the warning fires.
+    ///
+    /// Written into the shared app group at scheduling time rather than being
+    /// declared again in the extension: the two targets share no Swift file, and
+    /// the extension has to name this number in the notification it posts. Two
+    /// literals would be two answers to "how long have I got", and only one of
+    /// them would be true.
+    private let classicDailyLimitWarnLeadMinutes = 5
+    private let classicDailyLimitCopyStorageKey = "classic_daily_limit_copy_v1"
     private let screenTimeThemeKeyPrefix = "screen_time_theme_"
     
     // Store selection for persistence during session
@@ -200,15 +245,6 @@ public class FocusEngine: NSObject {
     private var activePickerDelegate: PickerPresentationDelegate?
     private weak var activePickerHost: UIViewController?
     private var activePickerRequiresWebDomains = false
-
-    private struct PlannedSession: Codable {
-        let id: String
-        let title: String
-        let date: String
-        let time: String
-        let durationMinutes: Int
-        let weekly: Bool
-    }
 
     private struct PlannedClassicRest: Codable {
         let id: String
@@ -221,6 +257,9 @@ public class FocusEngine: NSObject {
         let selector: String
         let kind: String
         let limitMinutes: Int
+        /// App name or domain, shown in the limit notifications. Optional so
+        /// entries persisted before this field still decode.
+        let label: String?
     }
     
     private func requestPermissions(result: @escaping FlutterResult) {
@@ -249,182 +288,60 @@ public class FocusEngine: NSObject {
         }
     }
 
-    private func parseSession(_ raw: [String: Any]) -> PlannedSession? {
-        guard let id = raw["id"] as? String,
-              let date = raw["date"] as? String,
-              let time = raw["time"] as? String else {
-            return nil
-        }
-        let title = (raw["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let duration = (raw["durationMinutes"] as? Int) ?? 45
-        let weekly = (raw["weekly"] as? Bool) ?? false
-
-        return PlannedSession(
-            id: id,
-            title: (title?.isEmpty == false ? title! : "Focus Session"),
-            date: date,
-            time: time,
-            durationMinutes: max(5, min(duration, 180)),
-            weekly: weekly
-        )
-    }
-
-    private func parseDate(_ date: String, _ time: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let full = "\(date) \(time)"
-        if let parsed = formatter.date(from: full) {
-            return parsed
-        }
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.date(from: "\(date) \(time.prefix(5))")
-    }
-
-    private func savePlans(_ plans: [PlannedSession]) {
-        if let data = try? JSONEncoder().encode(plans) {
-            UserDefaults.standard.set(data, forKey: plansStorageKey)
-        }
-    }
-
-    private func calendarTrigger(for date: Date, weekly: Bool) -> UNCalendarNotificationTrigger {
-        let calendar = Calendar.current
-        if weekly {
-            let components = calendar.dateComponents([.weekday, .hour, .minute], from: date)
-            return UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
-        }
-        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        return UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-    }
-
-    private func clearPlannedNotifications(completion: @escaping () -> Void) {
+    /// Cancels everything the removed Focus scheduler left behind on device.
+    ///
+    /// Nothing schedules these any more, but a user who updated while a plan was
+    /// pending still carries its notifications and DeviceActivity windows, and
+    /// weekly plans were registered with `repeats: true` — so they would keep
+    /// firing untranslated "Focus in 5 minutes" alerts every week, forever.
+    /// Called at launch; a no-op once there is nothing left to purge.
+    func purgeLegacyFocusPlans() {
         notificationCenter.getPendingNotificationRequests { requests in
             let ids = requests
                 .map { $0.identifier }
                 .filter { $0.hasPrefix(self.planPrefixWarn) || $0.hasPrefix(self.planPrefixStart) }
+            guard !ids.isEmpty else { return }
             self.notificationCenter.removePendingNotificationRequests(withIdentifiers: ids)
-            completion()
         }
-    }
 
-    private func clearPlannedDeviceActivities() {
-        let active = deviceActivityCenter.activities
-        let names = active.filter { $0.rawValue.hasPrefix(planActivityPrefix) }
+        let names = deviceActivityCenter.activities.filter {
+            $0.rawValue.hasPrefix(planActivityPrefix)
+        }
         guard !names.isEmpty else { return }
         deviceActivityCenter.stopMonitoring(Array(names))
     }
 
-    private func startPlannedDeviceActivity(for session: PlannedSession, startDate: Date) {
-        let calendar = Calendar.current
-        let endDate = startDate.addingTimeInterval(TimeInterval(max(5, session.durationMinutes)) * 60.0)
-
-        let startComponents: DateComponents
-        let endComponents: DateComponents
-
-        if session.weekly {
-            startComponents = calendar.dateComponents([.weekday, .hour, .minute], from: startDate)
-            endComponents = calendar.dateComponents([.weekday, .hour, .minute], from: endDate)
-        } else {
-            startComponents = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: startDate)
-            endComponents = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: endDate)
-        }
-
-        let schedule = DeviceActivitySchedule(
-            intervalStart: startComponents,
-            intervalEnd: endComponents,
-            repeats: session.weekly
-        )
-
-        do {
-            let name = DeviceActivityName("\(planActivityPrefix)\(session.id)")
-            try deviceActivityCenter.startMonitoring(name, during: schedule)
-        } catch {
-            print("Failed to schedule DeviceActivity for \(session.id): \(error)")
-        }
-    }
-
-    private func scheduleNotification(
-        identifier: String,
-        title: String,
-        body: String,
-        trigger: UNNotificationTrigger,
-        userInfo: [AnyHashable: Any]
-    ) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        content.userInfo = userInfo
-        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
-        notificationCenter.add(request) { error in
-            if let error = error {
-                print("Failed to schedule focus notification \(identifier): \(error)")
-            }
-        }
-    }
-
-    private func syncPlannedSessions(args: [String: Any]?, result: @escaping FlutterResult) {
-        requestLocalNotificationsIfNeeded()
-        let rawSessions = args?["sessions"] as? [[String: Any]] ?? []
-        let parsed = rawSessions.compactMap { parseSession($0) }
-        savePlans(parsed)
-        clearPlannedDeviceActivities()
-
-        clearPlannedNotifications { [weak self] in
-            guard let self = self else { return }
-            for session in parsed {
-                guard let startDate = self.parseDate(session.date, session.time) else { continue }
-                if !session.weekly && startDate <= Date() {
-                    continue
-                }
-                let warningDate = startDate.addingTimeInterval(-5 * 60)
-                self.startPlannedDeviceActivity(for: session, startDate: startDate)
-
-                let warnTrigger = self.calendarTrigger(for: warningDate, weekly: session.weekly)
-                let startTrigger = self.calendarTrigger(for: startDate, weekly: session.weekly)
-
-                let warnId = "\(self.planPrefixWarn)\(session.id)"
-                let startId = "\(self.planPrefixStart)\(session.id)"
-
-                self.scheduleNotification(
-                    identifier: warnId,
-                    title: "Focus in 5 minutes",
-                    body: "\(session.title) starts soon.",
-                    trigger: warnTrigger,
-                    userInfo: [
-                        "focus_plan_type": "warning",
-                        "focus_plan_id": session.id,
-                        "focus_plan_duration": session.durationMinutes
-                    ]
-                )
-
-                self.scheduleNotification(
-                    identifier: startId,
-                    title: "Focus session started",
-                    body: "\(session.title) is now active.",
-                    trigger: startTrigger,
-                    userInfo: [
-                        "focus_plan_type": "start",
-                        "focus_plan_id": session.id,
-                        "focus_plan_duration": session.durationMinutes
-                    ]
-                )
-            }
-            result(true)
-        }
-    }
-
+    /// Focus Mode is gone, but local notifications it scheduled before the
+    /// update may still be pending on device and will fire on their own clock.
+    /// Arming a shield from one would leave the user blocked with no screen left
+    /// to lift it, so a `focus_plan` notification now retires the flag instead of
+    /// setting it.
     func handlePlannedNotification(_ userInfo: [AnyHashable: Any]) {
-        guard let type = (userInfo["focus_plan_type"] as? String)?.lowercased() else { return }
-        if type == "start" {
-            sharedDefaults()?.set(true, forKey: scheduledFocusEnabledStorageKey)
-            applyEffectiveShield()
-        }
+        guard (userInfo["focus_plan_type"] as? String) != nil else { return }
+        retireFocusShieldFlags()
+    }
+
+    /// Permanently disarms the Focus-era shield flags.
+    ///
+    /// Nothing sets them any more — `startShield` has no caller since Focus was
+    /// removed — but a user who updated mid-session still carries `true` in
+    /// shared storage, and the legacy selection would stay shielded forever.
+    /// Clearing them on every launch is safe precisely because nothing can turn
+    /// them back on.
+    func retireFocusShieldFlags() {
+        guard let defaults = sharedDefaults() else { return }
+        let wasArmed = defaults.bool(forKey: focusEnabledStorageKey)
+            || defaults.bool(forKey: scheduledFocusEnabledStorageKey)
+        guard wasArmed else { return }
+        defaults.set(false, forKey: focusEnabledStorageKey)
+        defaults.set(false, forKey: scheduledFocusEnabledStorageKey)
+        applyEffectiveShield()
     }
 
     private func requestLocalNotificationsIfNeeded() {
         notificationCenter.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
-            // Best-effort; no hard failure for focus scheduling.
+            // Best-effort: this only piggybacks on the Family Controls prompt so
+            // the limit notifications can be delivered. Nothing fails without it.
         }
     }
     
@@ -433,6 +350,11 @@ public class FocusEngine: NSObject {
             return nil
         }
         return UserDefaults(suiteName: appGroupId)
+    }
+
+    private func saveScreenTimeLanguage(_ code: String) {
+        guard let defaults = sharedDefaults() else { return }
+        defaults.set(code, forKey: screenTimeLanguageKey)
     }
 
     private func saveScreenTimeTheme(tokens: [String: String]) {
@@ -716,6 +638,10 @@ public class FocusEngine: NSObject {
         sharedDefaults()?.stringArray(forKey: classicPauseSelectionStorageKey) ?? []
     }
 
+    private func storedClassicPauseWebsiteDomains() -> [String] {
+        sharedDefaults()?.stringArray(forKey: classicPauseWebsiteDomainsStorageKey) ?? []
+    }
+
     private func loadClassicRestPeriods() -> [PlannedClassicRest] {
         guard let defaults = sharedDefaults(),
               let data = defaults.data(forKey: classicRestPeriodsStorageKey),
@@ -751,6 +677,21 @@ public class FocusEngine: NSObject {
         sharedDefaults()?.set(Array(ids), forKey: classicDailyLimitTriggeredIdsStorageKey)
     }
 
+    /// Minutes already consumed TODAY per entry id. Locked in to the entry's full
+    /// limit when its threshold fires, and reset at midnight. This lets a limit
+    /// change recompute `remaining = limit - consumed` instead of handing out a
+    /// fresh full budget when the DeviceActivity usage counter resets on reschedule.
+    private func loadClassicDailyLimitConsumed() -> [String: Int] {
+        guard let raw = sharedDefaults()?.dictionary(forKey: classicDailyLimitConsumedStorageKey) else { return [:] }
+        var out: [String: Int] = [:]
+        for (key, value) in raw { if let minutes = value as? Int { out[key] = minutes } }
+        return out
+    }
+
+    private func saveClassicDailyLimitConsumed(_ map: [String: Int]) {
+        sharedDefaults()?.set(map, forKey: classicDailyLimitConsumedStorageKey)
+    }
+
     private func payloadsForTriggeredClassicDailyLimits() -> [String] {
         let triggered = loadTriggeredClassicDailyLimitIds()
         guard !triggered.isEmpty else { return [] }
@@ -768,11 +709,29 @@ public class FocusEngine: NSObject {
         }
     }
 
-    private func classicPauseActiveNow(at date: Date = Date(), periods: [PlannedClassicRest]? = nil) -> Bool {
-        let source = periods ?? loadClassicRestPeriods()
-        let nowMillis = Int64(date.timeIntervalSince1970 * 1000.0)
-        return source.contains { period in
-            period.startMillis <= nowMillis && period.endMillis > nowMillis
+    /// A pause is in force for whole minutes, from the minute its schedule starts
+    /// to the minute it ends. That is what DeviceActivity enforces, and the
+    /// extension counts the same way, so the two never disagree about the shield.
+    private func classicPauseActiveNow(at date: Date = Date()) -> Bool {
+        let nowMinute = Int64(date.timeIntervalSince1970) / 60
+        return loadClassicRestPeriods().contains { period in
+            period.startMillis / 60_000 <= nowMinute && nowMinute < period.endMillis / 60_000
+        }
+    }
+
+    /// The pause selections as the extension will read them. WakeApp is taken out
+    /// here, since the extension cannot name the app's own token; the classic rules
+    /// drop it the same way in `applyEffectiveShield`. A selection left with nothing
+    /// to block is dropped, so it cannot hold a pause in force.
+    private func pauseSelectionPayloads(_ raw: [String]) -> [String] {
+        let selfToken = selfApplicationToken()
+        return raw.compactMap { payload -> String? in
+            guard var selection = decodeSelection(encoded: payload) else { return nil }
+            if let selfToken = selfToken {
+                selection.applicationTokens.remove(selfToken)
+            }
+            guard hasSelection(selection) else { return nil }
+            return encodeSelection(selection)
         }
     }
 
@@ -783,7 +742,69 @@ public class FocusEngine: NSObject {
         }
     }
 
+    /// Applies Blackout's own restrictions to its named store, or clears them.
+    /// Runs on every shield update, so a Blackout armed before an app update is
+    /// re-asserted the next time the shield is recomputed.
+    private func applyBlackoutShield() {
+        let blackout = ManagedSettingsStore(named: ManagedSettingsStore.Name(ceoBlackoutStoreName))
+        guard sharedDefaults()?.bool(forKey: ceoEnabledStorageKey) == true else {
+            blackout.clearAllSettings()
+            return
+        }
+
+        let allowed = ceoAllowedApplicationTokens()
+        let forced = ceoForceBlockedApplicationTokens()
+        blackout.shield.applications = forced.isEmpty ? nil : forced
+        blackout.shield.applicationCategories = ShieldSettings.ActivityCategoryPolicy.all(
+            except: allowed
+        )
+        blackout.shield.webDomains = nil
+        if #available(iOS 16.0, *) {
+            blackout.shield.webDomainCategories = .all(except: Set())
+            blackout.webContent.blockedByFilter = .all(except: Set())
+        }
+    }
+
+    /// Applies the pause shield to its own store, or clears it. Runs with every
+    /// shield update. The extension applies and lifts it on the pause's schedule
+    /// with the app closed, and both sides decide it from the same stored values.
+    ///
+    /// A pause is held back during Blackout: Blackout already blocks everything a
+    /// pause could name, except the apps it exempts, and a pause must not reach those.
+    private func applyPauseShield() {
+        let pauseStore = ManagedSettingsStore(named: ManagedSettingsStore.Name(classicPauseStoreName))
+        let blackoutOn = sharedDefaults()?.bool(forKey: ceoEnabledStorageKey) == true
+        let payloads = storedClassicPausePayloads()
+        let inForce = !blackoutOn && !payloads.isEmpty && classicPauseActiveNow()
+        sharedDefaults()?.set(inForce, forKey: classicPauseEnabledStorageKey)
+        guard inForce else {
+            pauseStore.clearAllSettings()
+            return
+        }
+
+        let merged = mergeSelections(encodedPayloads: payloads)
+        let domains = storedClassicPauseWebsiteDomains()
+        let webTokens = merged.webDomainTokens.union(webDomainTokens(from: domains))
+        pauseStore.shield.applications = merged.applicationTokens.isEmpty ? nil : merged.applicationTokens
+        pauseStore.shield.applicationCategories = merged.categoryTokens.isEmpty
+            ? nil
+            : ShieldSettings.ActivityCategoryPolicy.specific(merged.categoryTokens, except: Set<ApplicationToken>())
+        pauseStore.shield.webDomains = webTokens.isEmpty ? nil : webTokens
+        if #available(iOS 16.0, *) {
+            var filtered = webDomains(from: merged.webDomainTokens)
+            filtered.formUnion(webDomains(from: domains))
+            if filtered.isEmpty {
+                pauseStore.webContent.blockedByFilter = nil
+            } else {
+                pauseStore.webContent.blockedByFilter = .specific(filtered)
+            }
+        }
+    }
+
     private func applyEffectiveShield() {
+        applyBlackoutShield()
+        applyPauseShield()
+
         guard let defaults = sharedDefaults() else {
             store.clearAllSettings()
             return
@@ -795,7 +816,6 @@ public class FocusEngine: NSObject {
             defaults.bool(forKey: focusEnabledStorageKey)
             || defaults.bool(forKey: scheduledFocusEnabledStorageKey)
         let classicEnabled = defaults.bool(forKey: classicEnabledStorageKey)
-        let classicPauseEnabled = defaults.bool(forKey: classicPauseEnabledStorageKey)
 
         var payloads: [String] = []
         if focusEnabled, let payload = defaults.string(forKey: selectionStorageKey), !payload.isEmpty {
@@ -803,9 +823,6 @@ public class FocusEngine: NSObject {
         }
         if classicEnabled {
             payloads.append(contentsOf: storedClassicPayloads())
-        }
-        if classicPauseEnabled {
-            payloads.append(contentsOf: storedClassicPausePayloads())
         }
         payloads.append(contentsOf: payloadsForTriggeredClassicDailyLimits())
 
@@ -820,37 +837,22 @@ public class FocusEngine: NSObject {
             )
             effectiveWebDomains.formUnion(webDomains(from: classicWebsiteDomains))
         }
-        if classicPauseEnabled {
-            let pauseWebsiteDomains = defaults.stringArray(forKey: classicPauseWebsiteDomainsStorageKey) ?? []
-            merged.webDomainTokens.formUnion(
-                webDomainTokens(
-                    from: pauseWebsiteDomains
-                )
-            )
-            effectiveWebDomains.formUnion(webDomains(from: pauseWebsiteDomains))
-        }
         effectiveWebDomains.formUnion(webDomains(from: merged.webDomainTokens))
         if let selfToken = selfApplicationToken() {
             merged.applicationTokens.remove(selfToken)
         }
+        // Blackout keeps these apps open. An exemption only holds inside the
+        // store that declares it, so while a session runs the classic rules must
+        // not name them at all, or iOS would shield them from this store.
+        let blackoutExempt = ceoEnabled ? ceoAllowedApplicationTokens() : Set<ApplicationToken>()
+        merged.applicationTokens.subtract(blackoutExempt)
 
         let hasPayloadSelection = hasSelection(merged)
-        let hasWebsiteSelection = !effectiveWebDomains.isEmpty
-
-        if ceoEnabled {
-            let ceoAllowedTokens = ceoAllowedApplicationTokens()
-            let ceoForcedTokens = ceoForceBlockedApplicationTokens()
-            store.shield.applications = ceoForcedTokens.isEmpty ? nil : ceoForcedTokens
-            store.shield.applicationCategories = ShieldSettings.ActivityCategoryPolicy.all(
-                except: ceoAllowedTokens
-            )
-            if #available(iOS 16.0, *) {
-                store.shield.webDomainCategories = .all(except: Set())
-                store.webContent.blockedByFilter = .all(except: Set())
-            }
-            store.shield.webDomains = nil
-            return
-        }
+        // Apple's own adult filter needs no domain list, so it has to be able to
+        // hold the shield up on its own — otherwise turning it on with nothing
+        // else blocked falls straight through to clearAllSettings() below.
+        let adultShieldEnabled = defaults.bool(forKey: adultShieldEnabledStorageKey)
+        let hasWebsiteSelection = !effectiveWebDomains.isEmpty || adultShieldEnabled
 
         guard hasPayloadSelection || hasWebsiteSelection else {
             store.clearAllSettings()
@@ -860,12 +862,34 @@ public class FocusEngine: NSObject {
         store.shield.applications = merged.applicationTokens.isEmpty ? nil : merged.applicationTokens
         store.shield.applicationCategories = merged.categoryTokens.isEmpty
             ? nil
-            : ShieldSettings.ActivityCategoryPolicy.specific(merged.categoryTokens)
+            : ShieldSettings.ActivityCategoryPolicy.specific(
+                merged.categoryTokens,
+                except: blackoutExempt
+            )
         store.shield.webDomains = merged.webDomainTokens.isEmpty ? nil : merged.webDomainTokens
         if #available(iOS 16.0, *) {
-            store.webContent.blockedByFilter = effectiveWebDomains.isEmpty
-                ? nil
-                : .specific(effectiveWebDomains)
+            // `blockedByFilter` holds ONE policy, so the Adult Shield and the
+            // typed blocklist cannot each set their own — the second would erase
+            // the first. `.auto` is Apple's "Limit Adult Websites" filter and its
+            // first parameter is an extra deny list, so a single `.auto(domains)`
+            // does both jobs at once.
+            store.shield.webDomainCategories = nil
+            // Two independent features, one property: `blockedByFilter` holds a
+            // single policy, so the Porn Blocker and the typed blocklist have to
+            // agree on it rather than each setting their own. `.auto` is Apple's
+            // adult filter and its first parameter is an extra deny list, so it
+            // carries both when the Porn Blocker is on; `.specific` carries the
+            // blocklist alone when it is off.
+            if adultShieldEnabled {
+                store.webContent.blockedByFilter = .auto(
+                    effectiveWebDomains,
+                    except: Set()
+                )
+            } else if !effectiveWebDomains.isEmpty {
+                store.webContent.blockedByFilter = .specific(effectiveWebDomains)
+            } else {
+                store.webContent.blockedByFilter = nil
+            }
         }
     }
 
@@ -879,14 +903,56 @@ public class FocusEngine: NSObject {
         sharedDefaults()?.set(false, forKey: focusEnabledStorageKey)
         sharedDefaults()?.set(false, forKey: scheduledFocusEnabledStorageKey)
         sharedDefaults()?.set(false, forKey: ceoEnabledStorageKey)
+        // An early exit also cancels the scheduled lift, so it cannot fire later
+        // on top of whatever the shield looks like by then.
+        deviceActivityCenter.stopMonitoring([DeviceActivityName(ceoBlackoutActivityName)])
         applyEffectiveShield()
         result(nil)
     }
 
-    private func startCeoShield(result: FlutterResult) {
+    /// Arms a Blackout that ends at `endsAt` even if the app is never reopened:
+    /// the DeviceActivity extension lifts it when the schedule runs out. If the
+    /// schedule cannot be set, the session is refused rather than shielded
+    /// without that guarantee.
+    private func startCeoShield(args: [String: Any]?, result: FlutterResult) {
+        guard let endsAtMillis = (args?["endsAtMillis"] as? NSNumber)?.int64Value else {
+            result(FlutterError(code: "invalid_args", message: "endsAtMillis is required", details: nil))
+            return
+        }
+        let endsAt = Date(timeIntervalSince1970: TimeInterval(endsAtMillis) / 1000.0)
+        guard let schedule = ceoBlackoutSchedule(endingAt: endsAt) else {
+            result(FlutterError(code: "invalid_window", message: "Blackout must last at least 15 minutes", details: nil))
+            return
+        }
+        do {
+            try deviceActivityCenter.startMonitoring(
+                DeviceActivityName(ceoBlackoutActivityName),
+                during: schedule
+            )
+        } catch {
+            result(FlutterError(code: "schedule_failed", message: String(describing: error), details: nil))
+            return
+        }
+        sharedDefaults()?.removeObject(forKey: ceoBlackoutEndedAtStorageKey)
         sharedDefaults()?.set(true, forKey: ceoEnabledStorageKey)
         applyEffectiveShield()
         result(nil)
+    }
+
+    /// Minute-aligned window from now until `endsAt`. The end is rounded up so
+    /// the lift never comes early. DeviceActivity refuses windows under 15
+    /// minutes, so a shorter one is rejected instead of being shortened.
+    private func ceoBlackoutSchedule(endingAt endsAt: Date, now: Date = Date()) -> DeviceActivitySchedule? {
+        let start = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 60) * 60)
+        let end = Date(timeIntervalSince1970: ceil(endsAt.timeIntervalSince1970 / 60) * 60)
+        guard end.timeIntervalSince(start) >= 15 * 60 else { return nil }
+        let calendar = Calendar.current
+        let components: Set<Calendar.Component> = [.year, .month, .day, .hour, .minute]
+        return DeviceActivitySchedule(
+            intervalStart: calendar.dateComponents(components, from: start),
+            intervalEnd: calendar.dateComponents(components, from: end),
+            repeats: false
+        )
     }
     
     private func updateFocusSelection(encodedPayloads: [String], applyShield: Bool) {
@@ -913,20 +979,31 @@ public class FocusEngine: NSObject {
         result(nil)
     }
 
-    private func syncClassicShieldConfig(args: [String: Any]?, result: FlutterResult) {
-        let packages = (args?["packages"] as? [String] ?? []).filter { !$0.isEmpty }
-        let websites = normalizedDomains(args?["websites"] as? [String] ?? [])
-        sharedDefaults()?.set(packages, forKey: classicSelectionStorageKey)
-        sharedDefaults()?.set(websites, forKey: classicWebsiteDomainsStorageKey)
+    /// The whole classic configuration in one call (L43): the blocks, the
+    /// switch, the pauses and the daily limits are stored, then the shield is
+    /// computed once. Each part used to be its own call that computed the whole
+    /// shield again, four times per sync, on the main thread that also carries
+    /// the taps.
+    ///
+    /// Answers false when a pause or a daily limit could not be scheduled, so
+    /// the app does not take this configuration as applied and the next sync
+    /// tries again: the app skips a sync identical to the last one applied.
+    private func syncClassicState(args: [String: Any]?, result: FlutterResult) {
+        storeClassicShieldConfig(args?["shield"] as? [String: Any])
+        sharedDefaults()?.set((args?["enabled"] as? Bool) ?? false, forKey: classicEnabledStorageKey)
+        let pausesScheduled = storeClassicPauseSchedule(args?["pause"] as? [String: Any])
+        let limitsScheduled = storeClassicDailyLimits(args?["dailyLimits"] as? [String: Any])
         applyEffectiveShield()
-        result(nil)
+        result(pausesScheduled && limitsScheduled)
     }
 
-    private func setClassicShieldEnabled(args: [String: Any]?, result: FlutterResult) {
-        let enabled = (args?["enabled"] as? Bool) ?? false
-        sharedDefaults()?.set(enabled, forKey: classicEnabledStorageKey)
-        applyEffectiveShield()
-        result(nil)
+    private func storeClassicShieldConfig(_ args: [String: Any]?) {
+        let packages = (args?["packages"] as? [String] ?? []).filter { !$0.isEmpty }
+        let websites = normalizedDomains(args?["websites"] as? [String] ?? [])
+        let adultShield = (args?["adultShield"] as? Bool) ?? false
+        sharedDefaults()?.set(packages, forKey: classicSelectionStorageKey)
+        sharedDefaults()?.set(websites, forKey: classicWebsiteDomainsStorageKey)
+        sharedDefaults()?.set(adultShield, forKey: adultShieldEnabledStorageKey)
     }
 
     private func parseClassicRest(_ raw: [String: Any]) -> PlannedClassicRest? {
@@ -952,9 +1029,11 @@ public class FocusEngine: NSObject {
         deviceActivityCenter.stopMonitoring(Array(names))
     }
 
-    private func startClassicRestDeviceActivity(for rest: PlannedClassicRest, startDate: Date) {
+    /// False only when the system refused the schedule, which a later try may
+    /// get through.
+    private func startClassicRestDeviceActivity(for rest: PlannedClassicRest, startDate: Date) -> Bool {
         let endDate = Date(timeIntervalSince1970: TimeInterval(rest.endMillis) / 1000.0)
-        guard endDate > startDate else { return }
+        guard endDate > startDate else { return true }
 
         let calendar = Calendar.current
         let startComponents = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: startDate)
@@ -968,8 +1047,10 @@ public class FocusEngine: NSObject {
         do {
             let name = DeviceActivityName("\(classicRestActivityPrefix)\(rest.id)")
             try deviceActivityCenter.startMonitoring(name, during: schedule)
+            return true
         } catch {
             print("Failed to schedule classic pause for \(rest.id): \(error)")
+            return false
         }
     }
 
@@ -984,11 +1065,13 @@ public class FocusEngine: NSObject {
             ?? (raw["limitMinutes"] as? Int)
             ?? -1
         guard limit > 0 else { return nil }
+        let label = (raw["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return ClassicDailyLimitEntry(
             id: id,
             selector: selector,
             kind: kind,
-            limitMinutes: limit
+            limitMinutes: limit,
+            label: (label?.isEmpty ?? true) ? nil : label
         )
     }
 
@@ -1005,10 +1088,13 @@ public class FocusEngine: NSObject {
         saveTriggeredClassicDailyLimitIds(filtered)
     }
 
-    private func startClassicDailyLimitMonitoring(for entry: ClassicDailyLimitEntry) {
+    /// False only when the system refused the countdown, which a later try may
+    /// get through. An entry that cannot be read, or has nothing left today, is
+    /// not a failure: trying again would change nothing.
+    private func startClassicDailyLimitMonitoring(for entry: ClassicDailyLimitEntry) -> Bool {
         guard let selection = decodeSelection(encoded: entry.selector) else {
             NSLog("🟠CLASSICLIMIT app decode FAILED id=%@", entry.id)
-            return
+            return true
         }
         let hasSelection =
             !selection.applicationTokens.isEmpty
@@ -1024,7 +1110,36 @@ public class FocusEngine: NSObject {
         )
         guard hasSelection else {
             NSLog("🟠CLASSICLIMIT app EMPTY selection id=%@", entry.id)
-            return
+            return true
+        }
+
+        // Total daily allowance minus what was already used today. The
+        // DeviceActivity usage counter resets whenever monitoring restarts, so we
+        // measure only the REMAINING minutes — otherwise changing the limit would
+        // hand out a fresh full budget (or wrongly add time when it is lowered).
+        let consumedToday = loadClassicDailyLimitConsumed()[entry.id] ?? 0
+        let remainingMinutes = max(0, entry.limitMinutes - consumedToday)
+
+        if remainingMinutes <= 0 {
+            // The full daily allowance is already spent → keep it shielded and
+            // start no countdown (a 0-minute threshold is invalid / fires instantly).
+            var triggered = loadTriggeredClassicDailyLimitIds()
+            if triggered.insert(entry.id).inserted {
+                saveTriggeredClassicDailyLimitIds(triggered)
+            }
+            NSLog(
+                "🟠CLASSICLIMIT app id=%@ no remaining (consumed=%d limit=%d) → keep shielded",
+                entry.id, consumedToday, entry.limitMinutes
+            )
+            return true
+        }
+
+        // Budget remains (e.g. the limit was raised above what was consumed) →
+        // ensure it is NOT shielded before starting the countdown. The caller's
+        // applyEffectiveShield() reasserts the full shield set right afterwards.
+        var triggered = loadTriggeredClassicDailyLimitIds()
+        if triggered.remove(entry.id) != nil {
+            saveTriggeredClassicDailyLimitIds(triggered)
         }
 
         let schedule = DeviceActivitySchedule(
@@ -1042,21 +1157,59 @@ public class FocusEngine: NSObject {
             applications: selection.applicationTokens,
             categories: selection.categoryTokens,
             webDomains: selection.webDomainTokens,
-            threshold: DateComponents(minute: entry.limitMinutes)
+            threshold: DateComponents(minute: remainingMinutes)
         )
+
+        var events: [DeviceActivityEvent.Name: DeviceActivityEvent] = [eventName: event]
+
+        // Warn when a fixed five minutes of the allowance remain — not at a
+        // percentage of it. 80% told the user nothing they could act on: on a
+        // 15-minute limit it left three minutes, too late to matter; on a
+        // three-hour one it fired with 36 minutes to go, which is not a warning
+        // but an interruption. "Five minutes left" is the same sentence whatever
+        // the limit, and it is short enough to mean "finish what you are doing".
+        //
+        // Thresholds count usage from now (the counter resets on every
+        // startMonitoring), so the warning sits five minutes before the end of
+        // what is actually left today. Below that there is no five minutes to
+        // warn about, and a threshold of 0 is invalid anyway.
+        sharedDefaults()?.set(
+            classicDailyLimitWarnLeadMinutes,
+            forKey: "classic_daily_limit_warn_lead_minutes"
+        )
+        let warnAfterMinutes = remainingMinutes - classicDailyLimitWarnLeadMinutes
+        if warnAfterMinutes >= 1 {
+            let warnName = DeviceActivityEvent.Name("\(classicDailyLimitWarnEventPrefix)\(entry.id)")
+            events[warnName] = DeviceActivityEvent(
+                applications: selection.applicationTokens,
+                categories: selection.categoryTokens,
+                webDomains: selection.webDomainTokens,
+                threshold: DateComponents(minute: warnAfterMinutes)
+            )
+        }
 
         do {
             let activityName = DeviceActivityName("\(classicDailyLimitActivityPrefix)\(entry.id)")
-            try deviceActivityCenter.startMonitoring(activityName, during: schedule, events: [eventName: event])
-            NSLog("🟠CLASSICLIMIT app startMonitoring OK id=%@", entry.id)
+            try deviceActivityCenter.startMonitoring(activityName, during: schedule, events: events)
+            NSLog("🟠CLASSICLIMIT app startMonitoring OK id=%@ remaining=%d limit=%d consumed=%d", entry.id, remainingMinutes, entry.limitMinutes, consumedToday)
+            return true
         } catch {
             NSLog("🟠CLASSICLIMIT app startMonitoring FAILED id=%@ err=%@", entry.id, String(describing: error))
+            return false
         }
     }
 
-    private func syncClassicDailyLimits(args: [String: Any]?, result: FlutterResult) {
+    /// Stores the daily limits and schedules their countdowns. The caller
+    /// computes the shield afterwards. False when a countdown was refused.
+    private func storeClassicDailyLimits(_ args: [String: Any]?) -> Bool {
         let rawEntries = args?["entries"] as? [[String: Any]] ?? []
         let parsed = rawEntries.compactMap(parseClassicDailyLimitEntry)
+
+        // Already-translated notification templates for the extension, which
+        // cannot reach the app's translation table.
+        if let copy = args?["notificationCopy"] as? [String: String], !copy.isEmpty {
+            sharedDefaults()?.set(copy, forKey: classicDailyLimitCopyStorageKey)
+        }
         NSLog(
             "🟠CLASSICLIMIT app sync raw=%d parsed=%d | lastEvent=%@ | lastFire=%@ | triggered=[%@]",
             rawEntries.count,
@@ -1094,9 +1247,7 @@ public class FocusEngine: NSObject {
            allAlreadyScheduled {
             NSLog("🟠CLASSICLIMIT app sync UNCHANGED — keeping monitoring alive (no counter reset)")
             saveClassicDailyLimitEntries(parsed)
-            applyEffectiveShield()
-            result(true)
-            return
+            return true
         }
 
         // New calendar day → clear yesterday's triggered blocks as a fallback in
@@ -1104,14 +1255,18 @@ public class FocusEngine: NSObject {
         // limits start fresh today instead of staying blocked forever.
         if dayChanged {
             saveTriggeredClassicDailyLimitIds([])
+            saveClassicDailyLimitConsumed([:])
         }
 
         saveClassicDailyLimitEntries(parsed)
         clearClassicDailyLimitActivities()
         clearTriggeredClassicDailyLimitIds(except: Set(parsed.map(\.id)))
 
+        var scheduled = true
         for entry in parsed {
-            startClassicDailyLimitMonitoring(for: entry)
+            if !startClassicDailyLimitMonitoring(for: entry) {
+                scheduled = false
+            }
         }
         sharedDefaults()?.set(today, forKey: "classic_daily_limit_scheduled_day")
         NSLog(
@@ -1119,8 +1274,7 @@ public class FocusEngine: NSObject {
             parsed.count,
             dayChanged ? "yes" : "no"
         )
-        applyEffectiveShield()
-        result(true)
+        return scheduled
     }
 
     private func encodeWebsiteDomainSelection(args: [String: Any]?, result: FlutterResult) {
@@ -1314,8 +1468,12 @@ public class FocusEngine: NSObject {
         return nil
     }
 
-    private func syncClassicPauseSchedule(args: [String: Any]?, result: FlutterResult) {
-        let payloads = (args?["packages"] as? [String] ?? []).filter { !$0.isEmpty }
+    /// Stores the pauses and schedules them. Stopping a schedule does not call
+    /// the extension back, so a pause removed or moved here is lifted or
+    /// re-applied by the shield the caller computes right afterwards. False
+    /// when a pause schedule was refused.
+    private func storeClassicPauseSchedule(_ args: [String: Any]?) -> Bool {
+        let payloads = pauseSelectionPayloads(args?["packages"] as? [String] ?? [])
         let rawPeriods = args?["periods"] as? [[String: Any]] ?? []
         let websites = normalizedDomains(args?["websites"] as? [String] ?? [])
         let parsed = rawPeriods.compactMap(parseClassicRest)
@@ -1325,19 +1483,17 @@ public class FocusEngine: NSObject {
         clearClassicRestDeviceActivities()
 
         let now = Date()
-        let pauseEnabled = !payloads.isEmpty && classicPauseActiveNow(at: now, periods: parsed)
-        sharedDefaults()?.set(pauseEnabled, forKey: classicPauseEnabledStorageKey)
-        applyEffectiveShield()
-
+        var scheduled = true
         for rest in parsed {
             let endDate = Date(timeIntervalSince1970: TimeInterval(rest.endMillis) / 1000.0)
             guard endDate > now else { continue }
             let requestedStart = Date(timeIntervalSince1970: TimeInterval(rest.startMillis) / 1000.0)
             let effectiveStart = requestedStart > now ? requestedStart : now
-            startClassicRestDeviceActivity(for: rest, startDate: effectiveStart)
+            if !startClassicRestDeviceActivity(for: rest, startDate: effectiveStart) {
+                scheduled = false
+            }
         }
-
-        result(true)
+        return scheduled
     }
     
     func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -1371,12 +1527,8 @@ public class FocusEngine: NSObject {
             }
         case "cacheSelection":
             cacheSelection(args: args, result: result)
-        case "syncClassicShieldConfig":
-            syncClassicShieldConfig(args: args, result: result)
-        case "setClassicShieldEnabled":
-            setClassicShieldEnabled(args: args, result: result)
-        case "syncClassicPauseSchedule":
-            syncClassicPauseSchedule(args: args, result: result)
+        case "syncClassicState":
+            syncClassicState(args: args, result: result)
         case "encodeWebsiteDomainSelection":
             encodeWebsiteDomainSelection(args: args, result: result)
         case "encodeApplicationBundleSelection":
@@ -1385,10 +1537,8 @@ public class FocusEngine: NSObject {
             describeAppSelectionPayload(args: args, result: result)
         case "describeWebsiteSelectionPayload":
             describeWebsiteSelectionPayload(args: args, result: result)
-        case "syncClassicDailyLimits":
-            syncClassicDailyLimits(args: args, result: result)
         case "startCeoShield":
-            startCeoShield(result: result)
+            startCeoShield(args: args, result: result)
         case "stopShield":
             stopShield(result: result)
         case "isShieldActive":
@@ -1402,9 +1552,13 @@ public class FocusEngine: NSObject {
                 || (defaults?.bool(forKey: ceoEnabledStorageKey) ?? false)
             result(active)
         case "openFamilyActivityPicker":
-            presentFamilyActivityPicker(result: result)
+            presentFamilyActivityPicker(result: result, chrome: PickerChrome(arguments: args))
         case "openFamilyActivityWebsitePicker":
-            presentFamilyActivityPicker(result: result, requiresWebDomains: true)
+            presentFamilyActivityPicker(
+                result: result,
+                requiresWebDomains: true,
+                chrome: PickerChrome(arguments: args)
+            )
         case "openSystemSettings":
             DispatchQueue.main.async {
                 guard let url = URL(string: UIApplication.openSettingsURLString),
@@ -1421,8 +1575,11 @@ public class FocusEngine: NSObject {
                 saveScreenTimeTheme(tokens: tokens)
             }
             result(true)
-        case "syncPlannedSessions":
-            syncPlannedSessions(args: args, result: result)
+        case "syncScreenTimeLanguage":
+            if let code = args?["language"] as? String {
+                saveScreenTimeLanguage(code)
+            }
+            result(true)
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -1430,7 +1587,8 @@ public class FocusEngine: NSObject {
     
     private func presentFamilyActivityPicker(
         result: @escaping FlutterResult,
-        requiresWebDomains: Bool = false
+        requiresWebDomains: Bool = false,
+        chrome: PickerChrome
     ) {
         DispatchQueue.main.async {
             guard #available(iOS 16.0, *) else {
@@ -1473,22 +1631,33 @@ public class FocusEngine: NSObject {
             self.activePickerResult = result
             self.activePickerRequiresWebDomains = requiresWebDomains
 
+            // The words come from Flutter, in the app's language; the English
+            // ones are only the fallback of a caller that sends none.
             let pickerWrapper = PickerWrapperView(
                 selection: FamilyActivitySelection(),
-                title: requiresWebDomains ? "Select Websites" : "Select Distractions",
+                title: chrome.title ?? (requiresWebDomains ? "Select Websites" : "Select Distractions"),
                 subtitle: requiresWebDomains
-                    ? "Choose at least one website to block."
+                    ? (chrome.subtitle ?? "Choose at least one website to block.")
                     : nil,
+                cancelLabel: chrome.cancelLabel ?? "Cancel",
+                doneLabel: chrome.doneLabel ?? "Done",
+                colorScheme: chrome.isDarkTheme.map { $0 ? .dark : .light },
                 onComplete: { newSelection in
                     self.selection = newSelection
                     self.finishPicker(with: newSelection)
                 },
                 onCancel: {
                     self.finishPicker(with: nil)
-                }
+                },
+                headerText: chrome.headerText
             )
 
             let hostingController = UIHostingController(rootView: pickerWrapper)
+            // In the app's light or dark, not the system's: a white sheet over
+            // a dark app read as a different app.
+            if let dark = chrome.isDarkTheme {
+                hostingController.overrideUserInterfaceStyle = dark ? .dark : .light
+            }
             hostingController.modalPresentationStyle = .pageSheet
             let delegate = PickerPresentationDelegate { [weak self] in
                 self?.finishPicker(with: nil)
@@ -1674,13 +1843,42 @@ private final class BlockedWebsiteTokenIconPlatformViewFactory: NSObject, Flutte
     }
 }
 
+/// What Flutter sends around Apple's picker: its words, in the app's language,
+/// and the app's light or dark. Every field is optional; a caller that sends
+/// nothing gets the English fallbacks and the system's look.
+struct PickerChrome {
+    let title: String?
+    let subtitle: String?
+    let cancelLabel: String?
+    let doneLabel: String?
+    let headerText: String?
+    let isDarkTheme: Bool?
+
+    init(arguments: [String: Any]?) {
+        func text(_ key: String) -> String? {
+            let value = (arguments?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (value?.isEmpty ?? true) ? nil : value
+        }
+        title = text("title")
+        subtitle = text("subtitle")
+        cancelLabel = text("cancelLabel")
+        doneLabel = text("doneLabel")
+        headerText = text("headerText")
+        isDarkTheme = arguments?["isDarkTheme"] as? Bool
+    }
+}
+
 @available(iOS 16.0, *)
 struct PickerWrapperView: View {
     @State var selection: FamilyActivitySelection
     var title: String
     var subtitle: String?
+    var cancelLabel: String = "Cancel"
+    var doneLabel: String = "Done"
+    var colorScheme: ColorScheme? = nil
     var onComplete: (FamilyActivitySelection) -> Void
     var onCancel: () -> Void
+    var headerText: String? = nil
     @Environment(\.presentationMode) var presentationMode
 
     var body: some View {
@@ -1692,25 +1890,34 @@ struct PickerWrapperView: View {
                         .foregroundStyle(Color.secondary)
                         .padding(.top, 6)
                 }
-                FamilyActivityPicker(selection: $selection)
+                if let headerText {
+                    FamilyActivityPicker(headerText: headerText, footerText: "", selection: $selection)
+                } else {
+                    FamilyActivityPicker(selection: $selection)
+                }
             }
-            .navigationTitle(title)
+            .navigationTitle(Text(verbatim: title))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button {
                         onCancel()
                         presentationMode.wrappedValue.dismiss()
+                    } label: {
+                        Text(verbatim: cancelLabel)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button {
                         onComplete(selection)
                         presentationMode.wrappedValue.dismiss()
+                    } label: {
+                        Text(verbatim: doneLabel).fontWeight(.semibold)
                     }
                 }
             }
         }
+        .preferredColorScheme(colorScheme)
     }
 }
 
@@ -1905,16 +2112,34 @@ private final class PrivateScreenTimeSummaryPlatformView: NSObject, FlutterPlatf
 
 @available(iOS 16.0, *)
 private struct PrivateScreenTimeSummaryView: View {
+    // Observed, not read once: the access can settle a moment after launch, and
+    // the reports have to appear when it does.
+    @ObservedObject private var center = AuthorizationCenter.shared
+
+    private var isFrench: Bool {
+        screenTimeIsFrench()
+    }
+
+    /// This device's kind only. The tiles are this phone's screen time ("sur
+    /// cet appareil"), and the objective they are read against is the phone's:
+    /// with `.all`, a Mac sharing its Screen Time added a whole working day
+    /// to the phone's figures.
+    private var thisDeviceKind: DeviceActivityFilter.Devices {
+        UIDevice.current.userInterfaceIdiom == .pad
+            ? DeviceActivityFilter.Devices([.iPad])
+            : DeviceActivityFilter.Devices([.iPhone])
+    }
+
     private var todayFilter: DeviceActivityFilter {
         DeviceActivityFilter(
-            segment: .hourly(
+            segment: .daily(
                 during: DateInterval(
                     start: Calendar.current.startOfDay(for: .now),
                     end: .now
                 )
             ),
             users: .all,
-            devices: .all
+            devices: thisDeviceKind
         )
     }
 
@@ -1930,13 +2155,13 @@ private struct PrivateScreenTimeSummaryView: View {
         return DeviceActivityFilter(
             segment: .daily(during: DateInterval(start: startDate, end: endDate)),
             users: .all,
-            devices: .all
+            devices: thisDeviceKind
         )
     }
 
     var body: some View {
         HStack(spacing: 10) {
-            if AuthorizationCenter.shared.authorizationStatus == .approved {
+            if center.authorizationStatus == .approved {
                 DeviceActivityReport(
                     .ceoosDailyScreenTime,
                     filter: todayFilter
@@ -1949,13 +2174,15 @@ private struct PrivateScreenTimeSummaryView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                // Only holds the place until the access is granted: the same two
+                // tiles, with no figure and no invitation to grant the access.
                 PrivateScreenTimeFallbackCard(
-                    title: "TODAY",
-                    subtitle: "grant access"
+                    title: isFrench ? "AUJOURD'HUI" : "TODAY",
+                    subtitle: isFrench ? "privé, sur l'appareil" : "private on-device"
                 )
                 PrivateScreenTimeFallbackCard(
-                    title: "7D AVG",
-                    subtitle: "grant access"
+                    title: isFrench ? "MOY. 7 J" : "7D AVG",
+                    subtitle: isFrench ? "7 derniers jours" : "last 7 days"
                 )
             }
         }
@@ -1987,7 +2214,7 @@ private struct PrivateScreenTimeFallbackCard: View {
                     .foregroundStyle(titleColor)
                     .tracking(2)
                 Spacer(minLength: 8)
-                Text("--")
+                Text("—")
                     .font(.system(size: 32, weight: .bold, design: .rounded))
                     .foregroundStyle(valueColor)
                 Spacer(minLength: 6)
@@ -2007,7 +2234,15 @@ private struct PrivateScreenTimeFallbackCard: View {
 private let screenTimeThemeAppGroupId = "group.com.wakeapp.ceoos"
 private let screenTimeThemeKeyPrefix = "screen_time_theme_"
 
-private func screenTimeThemeDefaults() -> UserDefaults? {
+/// The language the app last wrote for the Screen Time summary. Absent means
+/// English, which is what the summary always showed.
+private let screenTimeLanguageKey = "screen_time_language"
+
+private func screenTimeIsFrench() -> Bool {
+    screenTimeAppGroupDefaults()?.string(forKey: screenTimeLanguageKey) == "fr"
+}
+
+private func screenTimeAppGroupDefaults() -> UserDefaults? {
     guard FileManager.default.containerURL(
         forSecurityApplicationGroupIdentifier: screenTimeThemeAppGroupId
     ) != nil else {
@@ -2017,7 +2252,7 @@ private func screenTimeThemeDefaults() -> UserDefaults? {
 }
 
 private func screenTimeThemeColor(_ key: String, fallback: Color) -> Color {
-    guard let defaults = screenTimeThemeDefaults(),
+    guard let defaults = screenTimeAppGroupDefaults(),
           let raw = defaults.string(forKey: "screen_time_theme_\(key)"),
           let uiColor = UIColor(hexString: raw) else {
         return fallback
@@ -2044,6 +2279,31 @@ private extension UIColor {
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
+
+    /// Presents Apple's native "Manage Subscriptions" sheet in-app (StoreKit 2),
+    /// so the user can view or cancel without leaving WakeApp. Returns true on
+    /// success; the Dart side falls back to the App Store URL on any error.
+    @available(iOS 15.0, *)
+    private func showManageSubscriptions(result: @escaping FlutterResult) {
+        Task { @MainActor in
+            let windowScenes = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+            let scene = windowScenes.first { $0.activationState == .foregroundActive }
+                ?? windowScenes.first
+            guard let scene = scene else {
+                result(FlutterError(code: "NO_SCENE",
+                                    message: "No active window scene", details: nil))
+                return
+            }
+            do {
+                try await AppStore.showManageSubscriptions(in: scene)
+                result(true)
+            } catch {
+                result(FlutterError(code: "MANAGE_FAILED",
+                                    message: error.localizedDescription, details: nil))
+            }
+        }
+    }
   private static var flutterTouchRateNoopBlock: AnyObject?
   private static var flutterDisplayRefreshRateBlock: AnyObject?
   private var didInstallFlutterVSyncCrashWorkaround = false
@@ -2129,8 +2389,21 @@ private extension UIColor {
     #if canImport(app_links)
     registerPlugin("AppLinksIosPlugin") { AppLinksIosPlugin.register(with: $0) }
     #endif
+    #if canImport(connectivity_plus)
+    registerPlugin("ConnectivityPlusPlugin") { ConnectivityPlusPlugin.register(with: $0) }
+    #endif
+    #if canImport(flutter_app_group_directory)
+    registerPlugin("FlutterAppGroupDirectoryPlugin") { FlutterAppGroupDirectoryPlugin.register(with: $0) }
+    #endif
     #if canImport(flutter_local_notifications)
     registerPlugin("FlutterLocalNotificationsPlugin") { FlutterLocalNotificationsPlugin.register(with: $0) }
+    #endif
+    // Without this, `FlutterTimezone.getLocalTimezone()` throws
+    // MissingPluginException, `NotificationCenter._timezoneResolved` stays
+    // false, and every scheduling call returns early — the whole notification
+    // system goes quiet with nothing but one line in the log.
+    #if canImport(flutter_timezone)
+    registerPlugin("FlutterTimezonePlugin") { FlutterTimezonePlugin.register(with: $0) }
     #endif
     #if canImport(google_sign_in_ios)
     registerPlugin("FLTGoogleSignInPlugin") { FLTGoogleSignInPlugin.register(with: $0) }
@@ -2141,8 +2414,20 @@ private extension UIColor {
     #if canImport(image_picker_ios)
     registerPlugin("FLTImagePickerPlugin") { FLTImagePickerPlugin.register(with: $0) }
     #endif
+    // Without this, the rating sheet is dead on iOS 26 and nowhere else: this
+    // list replaces GeneratedPluginRegistrant there, so a plugin absent from it
+    // throws MissingPluginException while working fine on every older device.
+    #if canImport(in_app_review)
+    registerPlugin("InAppReviewPlugin") { InAppReviewPlugin.register(with: $0) }
+    #endif
+    #if canImport(live_activities)
+    registerPlugin("LiveActivitiesPlugin") { LiveActivitiesPlugin.register(with: $0) }
+    #endif
     #if canImport(path_provider_foundation)
     registerPlugin("PathProviderPlugin") { PathProviderPlugin.register(with: $0) }
+    #endif
+    #if canImport(permission_handler_apple)
+    registerPlugin("PermissionHandlerPlugin") { PermissionHandlerPlugin.register(with: $0) }
     #endif
     #if canImport(purchases_flutter)
     registerPlugin("PurchasesFlutterPlugin") { PurchasesFlutterPlugin.register(with: $0) }
@@ -2199,6 +2484,8 @@ private extension UIColor {
       GeneratedPluginRegistrant.register(with: self)
     }
     let didLaunch = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    FocusEngine.shared.retireFocusShieldFlags()
+    FocusEngine.shared.purgeLegacyFocusPlans()
     UNUserNotificationCenter.current().delegate = self
     
     // Robust registration using the plugin registrar
@@ -2206,16 +2493,28 @@ private extension UIColor {
       NSLog("[FocusEngine] Registrar unavailable at launch; skipping native channel bootstrap.")
       return didLaunch
     }
+    // APNs. Everything else this app sends is a local notification the device
+    // schedules for itself, so it can only ever say what it already knows; this
+    // is the channel for what only the server discovers.
+    PushTokenBridge.shared.attach(registrar: registrar, application: application)
+
     let focusChannel = FlutterMethodChannel(name: "com.ceoos.app/focus",
                                               binaryMessenger: registrar.messenger())
     let appEnvChannel = FlutterMethodChannel(
         name: "com.ceoos.app/app_env",
         binaryMessenger: registrar.messenger()
     )
-    appEnvChannel.setMethodCallHandler({ (call: FlutterMethodCall, result: @escaping FlutterResult) -> Void in
+    appEnvChannel.setMethodCallHandler({ [weak self] (call: FlutterMethodCall, result: @escaping FlutterResult) -> Void in
         switch call.method {
         case "isTestFlight":
             result(AppDelegate.isRunningInTestFlight())
+        case "showManageSubscriptions":
+            if #available(iOS 15.0, *) {
+                self?.showManageSubscriptions(result: result)
+            } else {
+                result(FlutterError(code: "UNSUPPORTED",
+                                    message: "iOS 15.0+ required", details: nil))
+            }
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -2283,5 +2582,21 @@ private extension UIColor {
       FocusEngine.shared.handlePlannedNotification(response.notification.request.content.userInfo)
     }
     completionHandler()
+  }
+
+  // APNs answers registration through the app delegate, so the two callbacks
+  // have to live here; the work itself is PushTokenBridge's.
+  override func application(
+    _ application: UIApplication,
+    didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+  ) {
+    PushTokenBridge.shared.didRegister(deviceToken: deviceToken)
+  }
+
+  override func application(
+    _ application: UIApplication,
+    didFailToRegisterForRemoteNotificationsWithError error: Error
+  ) {
+    PushTokenBridge.shared.didFail(error: error)
   }
 }

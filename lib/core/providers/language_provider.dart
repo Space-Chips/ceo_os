@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../repositories/settings_repository.dart';
+import '../services/screen_time_service.dart';
 import '../utils/app_logger.dart';
 import 'language_overrides.dart';
 
@@ -13,20 +14,11 @@ class LanguageProvider extends ChangeNotifier {
   static const String _localLanguageKey = 'language_preference_v1';
   static const String _cloudSyncPendingKey =
       'language_preference_cloud_pending_v1';
-  static const Set<String> _supportedLanguageCodes = {
-    'en',
-    'fr',
-    'zh',
-    'hi',
-    'es',
-    'ar',
-    'id',
-    'ru',
-    'pt',
-  };
+  static const Set<String> _supportedLanguageCodes = {'en', 'fr'};
 
   final SupabaseClient _client = Supabase.instance.client;
   SettingsRepository _settingsRepository = SettingsRepository();
+  final ScreenTimeService _screenTimeService = ScreenTimeService();
   StreamSubscription<AuthState>? _authSubscription;
 
   String _languageCode = _defaultLanguage;
@@ -40,6 +32,12 @@ class LanguageProvider extends ChangeNotifier {
   }
 
   String get languageCode => _languageCode;
+
+  /// Whether the current language is a choice the account has not been told
+  /// about yet. While this holds, a cloud sync pushes this language up instead
+  /// of pulling the stored one down — it is what keeps an explicit choice from
+  /// being reverted by the account it has not reached yet.
+  bool get hasUnsyncedLanguageChoice => _cloudSyncPending;
 
   Future<void> _init() async {
     await _hydrateFromLocalPrefs();
@@ -74,15 +72,24 @@ class LanguageProvider extends ChangeNotifier {
     }
   }
 
+  /// Records a language the user chose themselves.
+  ///
+  /// The choice is always marked as owed to the cloud, whether or not it can
+  /// be pushed right now — and that mark is what makes it outrank the stored
+  /// account language on the next read. Without it, a language picked from the
+  /// narrator's toggle was quietly reverted by the first cloud sync after it:
+  /// signing up, signing in, a token refresh, the next launch. The user said
+  /// "not in that language", was answered in the sentence they were reading,
+  /// and then the following narrated screen opened in the old one again.
+  ///
+  /// [persistToCloud] decides only whether the push is attempted immediately.
+  /// The toggle says no so the tap stays instant; the pending mark means the
+  /// choice still reaches the account at the next sync — including one made
+  /// during onboarding, before there was an account to save it to.
   Future<void> setLanguage(String code, {bool persistToCloud = true}) async {
     final normalized = _normalize(code);
     _setLanguage(normalized, notify: true);
-    await _persistToLocalPrefs(
-      normalized,
-      markPendingCloudSync: persistToCloud && _client.auth.currentUser != null
-          ? true
-          : null,
-    );
+    await _persistToLocalPrefs(normalized, markPendingCloudSync: true);
     if (!persistToCloud || _client.auth.currentUser == null) return;
     await _syncLanguageToCloudBestEffort(normalized);
   }
@@ -182,7 +189,21 @@ class LanguageProvider extends ChangeNotifier {
 
   void _setLanguage(String code, {required bool notify}) {
     _languageCode = code;
+    _syncScreenTimeLanguage(code);
     if (notify) notifyListeners();
+  }
+
+  /// The Screen Time summary is drawn by the iOS extension, which only sees what the
+  /// app writes to the App Group. Android's limit notifications read the same value
+  /// from the native side. Sent before the rebuild, so the native view recreated for
+  /// the new language reads the new one.
+  void _syncScreenTimeLanguage(String code) {
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.iOS &&
+            defaultTargetPlatform != TargetPlatform.android)) {
+      return;
+    }
+    unawaited(_screenTimeService.syncScreenTimeLanguage(code));
   }
 
   Future<void> _syncFromCloudRespectingLocalPreference() async {
@@ -234,6 +255,21 @@ const Map<String, Map<String, String>> _translations = {
         'Your distracting apps stay locked until the timer ends. Stay with it — you set this yourself.',
     'blackout_request_exit': 'Request early exit',
     'blackout_locked': 'locked',
+    'blackout_return_to_session': 'Return to session',
+    'blackout_exit_reset_warning':
+        'Locking your phone or leaving WakeApp resets this countdown to 10:00.',
+    'blackout_quit_now': 'Quit now',
+    'blackout_duration': 'Duration',
+    'blackout_essential_apps': 'Essential apps (3)',
+    'blackout_app_phone': 'Phone',
+    'blackout_app_messages': 'Messages',
+    'blackout_app_calendar': 'Calendar',
+    'blackout_block_list_required_title': 'Block List Required',
+    'blackout_block_list_required_message':
+        'Choose at least one blocked app or category before starting Blackout so the session can be enforced.',
+    'blackout_setup_required_title': 'Setup Required',
+    'blackout_setup_required_message':
+        'Enable Screen Time / Family Controls permissions to enforce Blackout protections.',
     'profile': 'PROFILE',
     'save': 'SAVE',
     'saving': 'SAVING',
@@ -249,7 +285,7 @@ const Map<String, Map<String, String>> _translations = {
     'permissions': 'PERMISSIONS',
     'terms_of_use': 'TERMS OF USE',
     'contact_support': 'CONTACT SUPPORT',
-    'data_deletion': 'DATA DELETION',
+    'data_deletion': 'DELETE ACCOUNT',
     'terminate_session': 'LOG OUT',
     'open_leaderboard': 'OPEN LEADERBOARD',
     'open_rank': 'OPEN RANK',
@@ -438,7 +474,6 @@ const Map<String, Map<String, String>> _translations = {
     'focus_warning_ios_not_enabled':
         'Screen Time / Family Controls access is not enabled yet.\nGrant access to let Focus Mode block selected apps and websites on this device.',
     'focus_enable_protection': 'Enable protection',
-    'focus_protection': 'Focus Protection',
     'focus_enter_zone': 'ENTER THE ZONE',
     'focus_select_duration': 'Select duration',
     'focus_min': 'min',
@@ -617,6 +652,21 @@ const Map<String, Map<String, String>> _translations = {
         'Tes apps distrayantes restent verrouillées jusqu\'à la fin du minuteur. Tiens bon — c\'est toi qui l\'as décidé.',
     'blackout_request_exit': 'Demander une sortie anticipée',
     'blackout_locked': 'verrouillé',
+    'blackout_return_to_session': 'Revenir à la session',
+    'blackout_exit_reset_warning':
+        'Verrouiller ton téléphone ou quitter WakeApp remet ce compte à rebours à 10:00.',
+    'blackout_quit_now': 'Quitter maintenant',
+    'blackout_duration': 'Durée',
+    'blackout_essential_apps': 'Apps essentielles (3)',
+    'blackout_app_phone': 'Téléphone',
+    'blackout_app_messages': 'Messages',
+    'blackout_app_calendar': 'Calendrier',
+    'blackout_block_list_required_title': 'Liste de blocage requise',
+    'blackout_block_list_required_message':
+        'Choisis au moins une app ou une catégorie à bloquer avant de lancer le Blackout, sinon la session ne peut pas être appliquée.',
+    'blackout_setup_required_title': 'Configuration requise',
+    'blackout_setup_required_message':
+        'Active les autorisations Temps d\'écran / Family Controls pour que le Blackout puisse protéger ta session.',
     'profile': 'PROFIL',
     'save': 'ENREGISTRER',
     'saving': 'ENREGISTREMENT',
@@ -632,7 +682,7 @@ const Map<String, Map<String, String>> _translations = {
     'permissions': 'AUTORISATIONS',
     'terms_of_use': 'CONDITIONS UTILISATION',
     'contact_support': 'CONTACT SUPPORT',
-    'data_deletion': 'SUPPRESSION DONNÉES',
+    'data_deletion': 'SUPPRIMER LE COMPTE',
     'terminate_session': 'DÉCONNEXION',
     'open_leaderboard': 'OUVRIR CLASSEMENT',
     'open_rank': 'OUVRIR RANG',
@@ -810,7 +860,6 @@ const Map<String, Map<String, String>> _translations = {
     'focus_warning_ios_not_enabled':
         "L'accès Temps d'écran / Family Controls n'est pas encore activé.\nAccordez l'accès pour bloquer apps et sites ciblés.",
     'focus_enable_protection': 'Activer la protection',
-    'focus_protection': 'Protection Focus',
     'focus_enter_zone': 'ENTRER DANS LA ZONE',
     'focus_select_duration': 'Choisir la durée',
     'focus_min': 'min',
@@ -1022,7 +1071,6 @@ const Map<String, Map<String, String>> _translations = {
     'back': 'Atrás',
     'confirm_delete': 'Confirmar eliminación',
     'open_settings': 'Abrir ajustes',
-    'focus_protection': 'Protección Focus',
     'focus_enter_zone': 'ENTRA EN LA ZONA',
     'focus_select_duration': 'Selecciona duración',
     'focus_min': 'min',

@@ -16,8 +16,17 @@ class SetupProgressIndicator extends StatelessWidget {
   Widget build(BuildContext context) {
     final progress = total <= 0 ? 0.0 : (currentIndex + 1) / total;
     return Container(
-      width: 140,
-      height: 6,
+      // Full width, on its own line under the header. It used to sit in that
+      // row between a link and the language toggle, where it was both too
+      // short to read as progress and the reason the link had no room. It is
+      // the only thing up there that is not a control; it belongs under them,
+      // not among them.
+      // Explicit, not inherited: a Column gives its children loose horizontal
+      // constraints, so without this the bar shrank to its own fill and sat
+      // centred — a short dash floating under the header rather than a rule
+      // running the width of the screen.
+      width: double.infinity,
+      height: 3,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(999),
         color: AppColors.white.withValues(alpha: 0.08),

@@ -4,12 +4,14 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../components/components.dart';
-import '../../core/models/premium_models.dart';
+import '../../components/skeleton.dart';
+import '../../core/access/entitlement_controller.dart';
+import '../../core/access/paid_feature.dart';
+import '../../core/access/paywall_launcher.dart';
 import '../../core/models/task_models.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/theme_provider.dart';
 import '../../core/repositories/feature_repository.dart';
-import '../../core/repositories/premium_repository.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../components/ambient_backdrop.dart';
@@ -24,15 +26,19 @@ class _TypeColorOption {
 }
 
 class EventTypesScreen extends StatefulWidget {
-  const EventTypesScreen({super.key});
+  const EventTypesScreen({super.key, this.repository});
+
+  /// Where the event types are read and written; defaults to the app's
+  /// repository.
+  final FeatureRepository? repository;
 
   @override
   State<EventTypesScreen> createState() => _EventTypesScreenState();
 }
 
 class _EventTypesScreenState extends State<EventTypesScreen> {
-  final FeatureRepository _repo = FeatureRepository();
-  final PremiumRepository _premiumRepository = PremiumRepository();
+  late final FeatureRepository _repo =
+      widget.repository ?? FeatureRepository();
   final TextEditingController _nameController = TextEditingController();
 
   String _t(String key) => context.watch<LanguageProvider>().t(key);
@@ -52,12 +58,17 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
   bool _loading = true;
   bool _creating = false;
   bool _showForm = false;
-  PremiumCheckResult? _premiumBlock;
   String _selectedColor = 'blue';
 
   @override
   void initState() {
     super.initState();
+    // The types the device holds are on screen from the first frame (L39).
+    final held = _repo.peekEventTypes();
+    if (held != null) {
+      _types = held;
+      _loading = false;
+    }
     _load();
   }
 
@@ -68,20 +79,29 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
   }
 
   Future<void> _load() async {
-    final premiumCheck = await _premiumRepository.canAccessAdvancedCalendar();
-    if (!premiumCheck.allowed) {
+    final entitlements = context.read<EntitlementController>();
+    if (!entitlements.can(PaidFeature.schedule)) {
+      // Same pattern as widget configuration: show the dismissible paywall,
+      // then either continue (user subscribed) or return to the menu. This runs
+      // from initState, so the first frame must be over before a route is
+      // pushed.
+      await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
-      setState(() {
-        _premiumBlock = premiumCheck;
-        _loading = false;
-      });
-      return;
+      await showPaywall(context, feature: PaidFeature.schedule);
+      if (!mounted) return;
+      if (!entitlements.can(PaidFeature.schedule)) {
+        if (context.canPop()) {
+          context.pop();
+        } else {
+          context.go('/home');
+        }
+        return;
+      }
     }
 
     final types = await _repo.getEventTypes();
     if (!mounted) return;
     setState(() {
-      _premiumBlock = null;
       _types = types;
       _loading = false;
     });
@@ -320,109 +340,123 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
       backgroundColor: AppColors.background,
       child: AmbientBackdrop(
         child: SafeArea(
-          child: _loading
-              ? Center(
-                  child: CupertinoActivityIndicator(
-                    color: AppColors.primaryOrange,
-                  ),
-                )
-              : _premiumBlock != null
-              ? ListView(
-                  padding: const EdgeInsets.all(20),
-                  children: [_buildPremiumLockedCard(_premiumBlock!)],
-                )
-              : ListView(
-                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+          child: ListView(
+            physics: _loading ? const NeverScrollableScrollPhysics() : null,
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+            children: [
+              _buildHeader(),
+              const SizedBox(height: 20),
+              if (_showForm) ...[
+                _buildFormCard(),
+                const SizedBox(height: 16),
+              ],
+              // Only the list depends on the read: until it is done, rows of
+              // bones stand where the types go. `_loading` turns false once
+              // and stays so; a reload keeps the list on screen.
+              SkeletonSwap(
+                loading: _loading,
+                skeleton: (_) => Column(
                   children: [
-                    _buildHeader(),
-                    const SizedBox(height: 20),
-                    if (_showForm) ...[
-                      _buildFormCard(),
-                      const SizedBox(height: 16),
-                    ],
-                    _buildTypesList(),
+                    for (final width in _skeletonNameWidths)
+                      _typeRow(null, boneWidth: width),
                   ],
                 ),
+                child: (_) => _buildTypesList(),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
+  /// The bar (back, "+ Type") with the page title on its own line under it,
+  /// as on the other pages: the three no longer share one line, where they
+  /// overlapped on narrow phones.
   Widget _buildHeader() {
-    return SizedBox(
-      height: 46,
-      child: Stack(
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              minimumSize: Size.zero,
-              onPressed: () => context.go('/calendar'),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    CupertinoIcons.arrow_left,
-                    color: AppColors.secondaryLabel,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _t('back'),
-                    style: AppTypography.mono.copyWith(
-                      fontSize: 15,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          height: 46,
+          child: Row(
+            children: [
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                minimumSize: Size.zero,
+                onPressed: () => context.go('/calendar'),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      CupertinoIcons.arrow_left,
                       color: AppColors.secondaryLabel,
-                      fontWeight: FontWeight.w600,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      _t('back'),
+                      style: AppTypography.mono.copyWith(
+                        fontSize: 15,
+                        color: AppColors.secondaryLabel,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              CupertinoButton(
+                padding: EdgeInsets.zero,
+                minimumSize: Size.zero,
+                onPressed: () => setState(() => _showForm = !_showForm),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    color: AppColors.cardBackgroundStrong.withValues(
+                      alpha: 0.54,
+                    ),
+                    border: Border.all(
+                      color: AppColors.border.withValues(alpha: 0.30),
+                      width: 0.5,
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
-          Align(
-            alignment: Alignment.center,
-            child: Text(
-              'Event Types',
-              style: AppTypography.mono.copyWith(
-                fontSize: 22,
-                fontWeight: FontWeight.w900,
-                color: AppColors.label,
-              ),
-            ),
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: CupertinoButton(
-              padding: EdgeInsets.zero,
-              minimumSize: Size.zero,
-              onPressed: () => setState(() => _showForm = !_showForm),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 9,
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
-                  color: AppColors.cardBackgroundStrong.withValues(alpha: 0.54),
-                  border: Border.all(
-                    color: AppColors.border.withValues(alpha: 0.30),
-                    width: 0.5,
-                  ),
-                ),
-                child: Text(
-                  _showForm ? 'Close' : '+ Type',
-                  style: AppTypography.callout.copyWith(
-                    fontSize: 14,
-                    color: AppColors.label,
-                    fontWeight: FontWeight.w700,
+                  child: Text(
+                    _showForm ? _t('close') : _t('l16_plus_type'),
+                    style: AppTypography.callout.copyWith(
+                      fontSize: 14,
+                      color: AppColors.label,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        // One line on every phone: a long translation shrinks rather than
+        // wraps.
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            _t('l16_event_types'),
+            maxLines: 1,
+            style: AppTypography.largeTitle.copyWith(
+              fontSize: 36,
+              color: AppColors.label,
+              fontWeight: FontWeight.w700,
+              height: 1,
+              letterSpacing: -0.9,
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -453,7 +487,7 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
             Icon(CupertinoIcons.add, size: 28, color: Colors.black),
             const SizedBox(width: 10),
             Text(
-              'Add Event Type',
+              _t('l16_add_event_type'),
               style: AppTypography.mono.copyWith(
                 fontSize: 22,
                 fontWeight: FontWeight.w900,
@@ -475,7 +509,7 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Type Name',
+            _t('l16_type_name'),
             style: AppTypography.mono.copyWith(
               fontSize: 13,
               color: AppColors.secondaryLabel,
@@ -484,12 +518,12 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
           ),
           const SizedBox(height: 8),
           GlassInputField(
-            placeholder: 'e.g., Work, Sport, Personal',
+            placeholder: _t('l16_type_name_placeholder'),
             controller: _nameController,
           ),
           const SizedBox(height: 14),
           Text(
-            'Color',
+            _t('l16_color'),
             style: AppTypography.mono.copyWith(
               fontSize: 13,
               color: AppColors.secondaryLabel,
@@ -549,7 +583,7 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
                   borderRadius: BorderRadius.circular(12),
                   onPressed: () => setState(() => _showForm = false),
                   child: Text(
-                    'Cancel',
+                    _t('cancel'),
                     style: AppTypography.mono.copyWith(
                       fontSize: 13,
                       color: AppColors.label,
@@ -566,7 +600,7 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
                   borderRadius: BorderRadius.circular(12),
                   onPressed: _createType,
                   child: Text(
-                    _creating ? 'Adding…' : 'Add',
+                    _creating ? _t('l16_adding') : _t('l16_add'),
                     style: AppTypography.mono.copyWith(
                       fontSize: 13,
                       color: Colors.black,
@@ -588,7 +622,7 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
         padding: const EdgeInsets.all(18),
         borderRadius: 16,
         child: Text(
-          'No event types yet.',
+          _t('l16_no_event_types'),
           style: AppTypography.mono.copyWith(
             fontSize: 12,
             color: AppColors.tertiaryLabel,
@@ -597,109 +631,89 @@ class _EventTypesScreenState extends State<EventTypesScreen> {
       );
     }
 
-    return Column(
-      children: _types.map((type) {
-        final color = _colorForType(type);
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-            decoration: BoxDecoration(
-              color: AppColors.cardBackgroundStrong.withValues(alpha: 0.40),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: AppColors.border.withValues(alpha: 0.30),
-                width: 0.5,
-              ),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 14,
-                  height: 14,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: color,
-                    boxShadow: [
-                      BoxShadow(
-                        color: color.withValues(alpha: 0.45),
-                        blurRadius: 8,
-                        spreadRadius: -2,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Text(
-                    (type.name ?? _t('untitled')),
-                    style: AppTypography.body.copyWith(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.label,
-                    ),
-                  ),
-                ),
-                CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  onPressed: () => _deleteType(type),
-                  child: Icon(
-                    CupertinoIcons.delete,
-                    color: const Color(0xFFEF4444),
-                    size: 20,
-                  ),
-                ),
-              ],
-            ),
+    return Column(children: _types.map(_typeRow).toList());
+  }
+
+  /// Lengths of the placeholder type names, as a share of their line: uneven,
+  /// like real names.
+  static const _skeletonNameWidths = [0.46, 0.68, 0.34, 0.56];
+
+  /// One event type. Without a [type] (types not read yet) the row is real;
+  /// the colour and the name are bones, the name [boneWidth] of its line long.
+  Widget _typeRow(EventType? type, {double boneWidth = 0.5}) {
+    final nameStyle = AppTypography.body.copyWith(
+      fontSize: 17,
+      fontWeight: FontWeight.w700,
+      color: AppColors.label,
+    );
+    final color = type == null ? null : _colorForType(type);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+        decoration: BoxDecoration(
+          color: AppColors.cardBackgroundStrong.withValues(alpha: 0.40),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: AppColors.border.withValues(alpha: 0.30),
+            width: 0.5,
           ),
-        );
-      }).toList(),
+        ),
+        child: Row(
+          children: [
+            if (color == null)
+              const Bone.circle(size: 14)
+            else
+              Container(
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: color,
+                  boxShadow: [
+                    BoxShadow(
+                      color: color.withValues(alpha: 0.45),
+                      blurRadius: 8,
+                      spreadRadius: -2,
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: type == null
+                  ? Align(
+                      alignment: Alignment.centerLeft,
+                      child: FractionallySizedBox(
+                        widthFactor: boneWidth,
+                        child: Bone.text(nameStyle),
+                      ),
+                    )
+                  : Text((type.name ?? _t('untitled')), style: nameStyle),
+            ),
+            // A row that is not read yet has nothing to delete: the icon is
+            // drawn, inert.
+            if (type == null)
+              const Icon(
+                CupertinoIcons.delete,
+                color: Color(0xFFEF4444),
+                size: 20,
+              )
+            else
+              CupertinoButton(
+                padding: EdgeInsets.zero,
+                minimumSize: Size.zero,
+                onPressed: () => _deleteType(type),
+                child: Icon(
+                  CupertinoIcons.delete,
+                  color: const Color(0xFFEF4444),
+                  size: 20,
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _buildPremiumLockedCard(PremiumCheckResult check) {
-    final message = premiumMessageForReason(check.reason);
-    return GlassCard(
-      padding: const EdgeInsets.all(16),
-      borderRadius: 16,
-      border: Border.all(
-        color: AppColors.primaryOrange.withValues(alpha: 0.28),
-        width: 0.7,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                CupertinoIcons.lock_shield_fill,
-                size: 16,
-                color: AppColors.primaryOrange,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  message.title,
-                  style: AppTypography.mono.copyWith(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.label,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            message.description,
-            style: AppTypography.mono.copyWith(
-              fontSize: 11,
-              color: AppColors.secondaryLabel,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

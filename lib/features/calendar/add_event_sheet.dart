@@ -13,21 +13,20 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../components/glass_card.dart';
 import '../../components/glass_input_field.dart';
-
-enum AddEventPreset { standard, focusPlan }
+import '../../components/skeleton.dart';
 
 class AddEventSheet extends StatefulWidget {
   final DateTime? selectedDate;
   final TimeOfDay? initialTime;
-  final AddEventPreset preset;
-  final int? presetDurationMinutes;
+
+  /// Where the event types are read; defaults to the app's repository.
+  final FeatureRepository? repository;
 
   const AddEventSheet({
     super.key,
     this.selectedDate,
     this.initialTime,
-    this.preset = AddEventPreset.standard,
-    this.presetDurationMinutes,
+    this.repository,
   });
 
   @override
@@ -35,7 +34,8 @@ class AddEventSheet extends StatefulWidget {
 }
 
 class _AddEventSheetState extends State<AddEventSheet> {
-  final FeatureRepository _featureRepository = FeatureRepository();
+  late final FeatureRepository _featureRepository =
+      widget.repository ?? FeatureRepository();
   final _titleCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
 
@@ -46,18 +46,17 @@ class _AddEventSheetState extends State<AddEventSheet> {
   List<EventType> _eventTypes = const [];
   String? _selectedEventTypeId;
   bool _isBirthday = false;
-  bool _isFocusSession = false;
-  bool _focusRepeatsWeekly = false;
 
   @override
   void initState() {
     super.initState();
     _selectedDate = widget.selectedDate ?? DateTime.now();
     _selectedTime = widget.initialTime;
-    if (widget.preset == AddEventPreset.focusPlan) {
-      _isFocusSession = true;
-      _durationMinutes = (widget.presetDurationMinutes ?? 45).clamp(15, 180);
-      _selectedTime ??= const TimeOfDay(hour: 9, minute: 0);
+    // The types the device holds are in the sheet from the first frame (L39).
+    final held = _featureRepository.peekEventTypes();
+    if (held != null) {
+      _eventTypes = held;
+      _loadingTypes = false;
     }
     _loadEventTypes();
   }
@@ -70,7 +69,6 @@ class _AddEventSheetState extends State<AddEventSheet> {
   }
 
   Future<void> _loadEventTypes() async {
-    setState(() => _loadingTypes = true);
     try {
       final types = await _featureRepository.getEventTypes();
       if (!mounted) return;
@@ -95,23 +93,8 @@ class _AddEventSheetState extends State<AddEventSheet> {
         ? '${_selectedTime!.hour.toString().padLeft(2, '0')}:${_selectedTime!.minute.toString().padLeft(2, '0')}:00'
         : null;
 
-    if (_isFocusSession && timeStr == null) {
-      if (mounted) {
-        _toast(_t('calendar_add_event_focus_requires_start_time'));
-      }
-      return;
-    }
-
-    final recurrenceRule = _isBirthday
-        ? 'yearly'
-        : (_isFocusSession && _focusRepeatsWeekly)
-        ? 'weekly'
-        : null;
-    final sourceType = _isBirthday
-        ? 'birthday'
-        : _isFocusSession
-        ? 'focus_plan'
-        : 'manual';
+    final recurrenceRule = _isBirthday ? 'yearly' : null;
+    final sourceType = _isBirthday ? 'birthday' : 'manual';
 
     await context.read<TaskProvider>().addCalendarEvent(
       title: _titleCtrl.text.trim(),
@@ -150,23 +133,7 @@ class _AddEventSheetState extends State<AddEventSheet> {
     setState(() {
       _isBirthday = !_isBirthday;
       if (_isBirthday) {
-        _isFocusSession = false;
-        _focusRepeatsWeekly = false;
         _selectedTime = null;
-      } else {
-        _focusRepeatsWeekly = false;
-      }
-    });
-  }
-
-  void _toggleFocusSession() {
-    setState(() {
-      _isFocusSession = !_isFocusSession;
-      if (_isFocusSession) {
-        _isBirthday = false;
-        _selectedTime ??= const TimeOfDay(hour: 9, minute: 0);
-      } else {
-        _focusRepeatsWeekly = false;
       }
     });
   }
@@ -195,7 +162,7 @@ class _AddEventSheetState extends State<AddEventSheet> {
                     CupertinoButton(
                       onPressed: () => Navigator.pop(context),
                       child: Text(
-                        'CANCEL',
+                        _t('cancel').toUpperCase(),
                         style: TextStyle(
                           color: AppColors.secondaryLabel,
                           fontSize: 12,
@@ -258,7 +225,7 @@ class _AddEventSheetState extends State<AddEventSheet> {
                         Navigator.pop(context);
                       },
                       child: Text(
-                        'CLEAR',
+                        _t('l16_clear').toUpperCase(),
                         style: TextStyle(
                           color: AppColors.secondaryLabel,
                           fontSize: 12,
@@ -369,330 +336,344 @@ class _AddEventSheetState extends State<AddEventSheet> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 5,
-                      decoration: BoxDecoration(
-                        color: AppColors.tertiaryLabel.withValues(alpha: 0.55),
-                        borderRadius: BorderRadius.circular(2.5),
+              // The form is known from the start; only the event types are
+              // read. One light crosses the sheet while they are pending.
+              child: Skeleton(
+                active: _loadingTypes,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: AppColors.tertiaryLabel.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(2.5),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 28),
-                  Text(
-                    _t('calendar_add_event_title'),
-                    style: AppTypography.largeTitle.copyWith(
-                      fontSize: 38,
-                      height: 1.1,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.9,
-                      color: AppColors.label,
-                    ),
-                  ),
-                  const SizedBox(height: 26),
-                  GlassInputField(
-                    placeholder: 'Title',
-                    controller: _titleCtrl,
-                    autofocus: true,
-                  ),
-                  const SizedBox(height: 10),
-                  GlassInputField(
-                    placeholder: 'Description (Optional)',
-                    controller: _descCtrl,
-                    maxLines: 2,
-                  ),
-                  const SizedBox(height: 14),
-                  _sectionLabel('Event Type'),
-                  const SizedBox(height: 8),
-                  if (_loadingTypes)
-                    GlassCard(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      borderRadius: 12,
-                      child: Row(
-                        children: [
-                          CupertinoActivityIndicator(
-                            color: AppColors.primaryOrange,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Loading types…',
-                            style: AppTypography.mono.copyWith(
-                              fontSize: 11,
-                              color: AppColors.secondaryLabel,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (_eventTypes.isEmpty)
+                    const SizedBox(height: 28),
                     Text(
-                      'No event type configured. You can create some from "Types".',
-                      style: AppTypography.mono.copyWith(
-                        fontSize: 11,
-                        color: AppColors.tertiaryLabel,
+                      _t('calendar_add_event_title'),
+                      style: AppTypography.largeTitle.copyWith(
+                        fontSize: 38,
+                        height: 1.1,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.9,
+                        color: AppColors.label,
                       ),
-                    )
-                  else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _eventTypes.map((type) {
-                        final selected = _selectedEventTypeId == type.id;
-                        final color = _typeColor(type);
-                        return GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              _selectedEventTypeId = selected ? null : type.id;
-                            });
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(10),
-                              color: color.withValues(
-                                alpha: selected ? 0.28 : 0.13,
-                              ),
-                              border: Border.all(
-                                color: color.withValues(
-                                  alpha: selected ? 0.9 : 0.45,
-                                ),
-                                width: selected ? 1.2 : 0.7,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: color,
-                                  ),
-                                ),
-                                const SizedBox(width: 7),
-                                Text(
-                                  type.name ?? 'Type',
-                                  style: AppTypography.mono.copyWith(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppColors.label,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }).toList(),
                     ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _sectionLabel('Date'),
-                            const SizedBox(height: 8),
-                            GestureDetector(
-                              onTap: _showDatePicker,
-                              child: GlassCard(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 12,
-                                ),
-                                borderRadius: 12,
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(
-                                      DateFormat(
-                                        'MMM d, y',
-                                      ).format(_selectedDate),
-                                      style: AppTypography.mono.copyWith(
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    Icon(
-                                      CupertinoIcons.calendar,
-                                      size: 14,
-                                      color: AppColors.primaryOrange,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _sectionLabel('Time'),
-                            const SizedBox(height: 8),
-                            GestureDetector(
-                              onTap: _showTimePicker,
-                              child: GlassCard(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 12,
-                                ),
-                                borderRadius: 12,
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(
-                                      _timeLabel(),
-                                      style: AppTypography.mono.copyWith(
-                                        fontSize: 12,
-                                        color: _selectedTime != null
-                                            ? AppColors.label
-                                            : AppColors.tertiaryLabel,
-                                      ),
-                                    ),
-                                    Icon(
-                                      CupertinoIcons.clock,
-                                      size: 14,
-                                      color: AppColors.primaryOrange,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  _sectionLabel('Duration (minutes)'),
-                  const SizedBox(height: 8),
-                  GlassCard(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
+                    const SizedBox(height: 26),
+                    GlassInputField(
+                      placeholder: _t('calendar_add_event_title_placeholder_default'),
+                      controller: _titleCtrl,
+                      autofocus: true,
                     ),
-                    borderRadius: 12,
-                    child: Row(
+                    const SizedBox(height: 10),
+                    GlassInputField(
+                      placeholder: _t('l16_description_optional'),
+                      controller: _descCtrl,
+                      maxLines: 2,
+                    ),
+                    const SizedBox(height: 14),
+                    _sectionLabel(_t('l16_event_type')),
+                    const SizedBox(height: 8),
+                    _eventTypesSlot(),
+                    const SizedBox(height: 16),
+                    Row(
                       children: [
-                        CupertinoButton(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          minimumSize: Size.zero,
-                          color: AppColors.accentMuted,
-                          borderRadius: BorderRadius.circular(8),
-                          onPressed: () => _adjustDuration(-15),
-                          child: Icon(
-                            CupertinoIcons.minus,
-                            size: 14,
-                            color: AppColors.primaryOrange,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _sectionLabel(_t('l16_date')),
+                              const SizedBox(height: 8),
+                              GestureDetector(
+                                onTap: _showDatePicker,
+                                child: GlassCard(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 12,
+                                  ),
+                                  borderRadius: 12,
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        DateFormat.yMMMd(
+                                          context
+                                              .read<LanguageProvider>()
+                                              .languageCode,
+                                        ).format(_selectedDate),
+                                        style: AppTypography.mono.copyWith(
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                      Icon(
+                                        CupertinoIcons.calendar,
+                                        size: 14,
+                                        color: AppColors.primaryOrange,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        const Spacer(),
-                        Column(
-                          children: [
-                            Text(
-                              '$_durationMinutes',
-                              style: AppTypography.mono.copyWith(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w900,
-                                color: AppColors.label,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _sectionLabel(_t('l16_time')),
+                              const SizedBox(height: 8),
+                              GestureDetector(
+                                onTap: _showTimePicker,
+                                child: GlassCard(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 12,
+                                  ),
+                                  borderRadius: 12,
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        _timeLabel(),
+                                        style: AppTypography.mono.copyWith(
+                                          fontSize: 12,
+                                          color: _selectedTime != null
+                                              ? AppColors.label
+                                              : AppColors.tertiaryLabel,
+                                        ),
+                                      ),
+                                      Icon(
+                                        CupertinoIcons.clock,
+                                        size: 14,
+                                        color: AppColors.primaryOrange,
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
-                            ),
-                            Text(
-                              'MIN',
-                              style: AppTypography.mono.copyWith(
-                                fontSize: 9,
-                                color: AppColors.tertiaryLabel,
-                                letterSpacing: 1.2,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const Spacer(),
-                        CupertinoButton(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          minimumSize: Size.zero,
-                          color: AppColors.accentMuted,
-                          borderRadius: BorderRadius.circular(8),
-                          onPressed: () => _adjustDuration(15),
-                          child: Icon(
-                            CupertinoIcons.add,
-                            size: 14,
-                            color: AppColors.primaryOrange,
+                            ],
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 20),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: CupertinoButton(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          color: AppColors.backgroundLight.withValues(
-                            alpha: 0.6,
+                    const SizedBox(height: 14),
+                    _sectionLabel(_t('l16_duration_minutes')),
+                    const SizedBox(height: 8),
+                    GlassCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      borderRadius: 12,
+                      child: Row(
+                        children: [
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: Size.zero,
+                            color: AppColors.accentMuted,
+                            borderRadius: BorderRadius.circular(8),
+                            onPressed: () => _adjustDuration(-15),
+                            child: Icon(
+                              CupertinoIcons.minus,
+                              size: 14,
+                              color: AppColors.primaryOrange,
+                            ),
                           ),
-                          borderRadius: BorderRadius.circular(12),
-                          onPressed: () => Navigator.of(context).pop(),
-                          child: Text(
-                            'Cancel',
-                            style: AppTypography.mono.copyWith(
-                              fontSize: 13,
-                              color: AppColors.label,
-                              fontWeight: FontWeight.w700,
+                          const Spacer(),
+                          Column(
+                            children: [
+                              Text(
+                                '$_durationMinutes',
+                                style: AppTypography.mono.copyWith(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.label,
+                                ),
+                              ),
+                              Text(
+                                _t('l16_min').toUpperCase(),
+                                style: AppTypography.mono.copyWith(
+                                  fontSize: 9,
+                                  color: AppColors.tertiaryLabel,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const Spacer(),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: Size.zero,
+                            color: AppColors.accentMuted,
+                            borderRadius: BorderRadius.circular(8),
+                            onPressed: () => _adjustDuration(15),
+                            child: Icon(
+                              CupertinoIcons.add,
+                              size: 14,
+                              color: AppColors.primaryOrange,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: CupertinoButton(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            color: AppColors.backgroundLight.withValues(
+                              alpha: 0.6,
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: Text(
+                              _t('cancel'),
+                              style: AppTypography.mono.copyWith(
+                                fontSize: 13,
+                                color: AppColors.label,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: CupertinoButton(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          onPressed: _addEvent,
-                          child: Text(
-                            _isBirthday
-                                ? 'Create Birthday'
-                                : _isFocusSession
-                                ? 'Plan Session'
-                                : 'Create',
-                            style: AppTypography.mono.copyWith(
-                              fontSize: 13,
-                              color: Colors.black,
-                              fontWeight: FontWeight.w900,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: CupertinoButton(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            onPressed: _addEvent,
+                            child: Text(
+                              _isBirthday ? _t('calendar_add_event_create_birthday') : _t('create'),
+                              style: AppTypography.mono.copyWith(
+                                fontSize: 13,
+                                color: Colors.black,
+                                fontWeight: FontWeight.w900,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  /// Widths of the placeholder type chips: uneven, like real names.
+  static const _typeChipBoneWidths = [68.0, 112.0, 84.0];
+
+  /// The event types: chip-shaped bones until they are read, then the chips,
+  /// or the hint to create a first type.
+  Widget _eventTypesSlot() {
+    final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final nameStyle = AppTypography.mono.copyWith(
+      fontSize: 10,
+      fontWeight: FontWeight.w800,
+      color: AppColors.label,
+    );
+    // A chip is its name's line box, 8 pt above and below, and its border.
+    final chipHeight = (nameStyle.fontSize ?? 10) * 1.2 + 16 + 1.4;
+    return AnimatedSize(
+      duration: still ? Duration.zero : const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+      alignment: Alignment.topLeft,
+      child: BoneSwap(
+        pending: _loadingTypes,
+        bone: SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final width in _typeChipBoneWidths)
+                Bone(width: width, height: chipHeight, radius: 10),
+            ],
+          ),
+        ),
+        child: SizedBox(
+          width: double.infinity,
+          child: _eventTypes.isEmpty
+              ? Text(
+                  _t('l16_no_event_type_hint'),
+                  style: AppTypography.mono.copyWith(
+                    fontSize: 11,
+                    color: AppColors.tertiaryLabel,
+                  ),
+                )
+              : Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _eventTypes.map((type) {
+                    final selected = _selectedEventTypeId == type.id;
+                    final color = _typeColor(type);
+                    return GestureDetector(
+                      onTap: () {
+                        setState(() {
+                          _selectedEventTypeId = selected ? null : type.id;
+                        });
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          color: color.withValues(
+                            alpha: selected ? 0.28 : 0.13,
+                          ),
+                          border: Border.all(
+                            color: color.withValues(
+                              alpha: selected ? 0.9 : 0.45,
+                            ),
+                            width: selected ? 1.2 : 0.7,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: color,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Text(
+                              type.name ?? _t('calendar_add_event_type'),
+                              style: nameStyle,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
         ),
       ),
     );

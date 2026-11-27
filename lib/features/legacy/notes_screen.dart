@@ -11,12 +11,16 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../components/components.dart';
-import '../../core/models/premium_models.dart';
+import '../../components/skeleton.dart';
+import '../../core/access/entitlement_controller.dart';
+import '../../core/access/paid_feature.dart';
+import '../../core/access/paywall_launcher.dart';
+import '../../core/access/plan_limit.dart';
 import '../../core/providers/language_provider.dart';
 import '../../core/providers/theme_provider.dart';
-import '../../core/repositories/premium_repository.dart';
 import '../../core/models/task_models.dart';
 import '../../core/repositories/feature_repository.dart';
+import '../../core/utils/app_logger.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../components/ambient_backdrop.dart';
@@ -26,22 +30,32 @@ import '../../components/glass_input_field.dart';
 enum _NotesFilterKind { all, tag, untagged }
 
 class NotesScreen extends StatefulWidget {
-  const NotesScreen({super.key});
+  const NotesScreen({super.key, this.repository});
+
+  /// Where the notes are read and written; defaults to the app's repository.
+  final FeatureRepository? repository;
 
   @override
   State<NotesScreen> createState() => _NotesScreenState();
 }
 
 class _NotesScreenState extends State<NotesScreen> {
-  final FeatureRepository _repo = FeatureRepository();
-  final PremiumRepository _premiumRepository = PremiumRepository();
+  late final FeatureRepository _repo =
+      widget.repository ?? FeatureRepository();
   final TextEditingController _editor = TextEditingController();
-  final TextEditingController _tagEditor = TextEditingController();
   final TextEditingController _search = TextEditingController();
   final FocusNode _editorFocus = FocusNode();
   final ImagePicker _imagePicker = ImagePicker();
 
-  static final RegExp _tagRegex = RegExp(r'(^|\s)#([^\s#]+)');
+  // Tags are classified with a leading '@' — same role the old '#' (and the
+  // short-lived apostrophe) played, but unambiguous: '@' has no iOS
+  // smart-punctuation substitution and never collides with apostrophes inside
+  // words. Hierarchy still uses '/' (e.g. @work/meeting).
+  static const String _tagChars = "@";
+  static final RegExp _tagRegex = RegExp("(^|\\s)[$_tagChars]([^\\s$_tagChars]+)");
+
+  static bool _startsWithTagChar(String s) =>
+      s.isNotEmpty && _tagChars.contains(s[0]);
   static const String _photoTokenPrefix = '[[photo:';
   static const String _photoTokenSuffix = ']]';
 
@@ -50,12 +64,20 @@ class _NotesScreenState extends State<NotesScreen> {
   String? _notePhotoPath;
 
   bool _loading = true;
+  // True once the first read of the notes is done. Until then the page shows
+  // its skeleton; a later reload keeps the notes on screen.
+  bool _hasLoaded = false;
+
+  /// The server has answered once since the page opened. Until then the notes
+  /// on screen are this device's copy, and nothing typed is saved.
+  bool _networkRead = false;
   bool _saving = false;
   bool _searchOpen = false;
   bool _recentExpanded = true;
   bool _writingEditorProgrammatically = false;
 
   _NotesFilterKind _filterKind = _NotesFilterKind.all;
+  bool _sidebarCollapsed = false;
   String? _selectedTagPath;
   final Set<String> _expandedTagPaths = {};
 
@@ -82,10 +104,16 @@ class _NotesScreenState extends State<NotesScreen> {
   void initState() {
     super.initState();
     _editor.addListener(_onEditorChanged);
-    _tagEditor.addListener(_onEditorChanged);
     _search.addListener(() => setState(() {}));
-    _load();
+    // The notes the device holds are on screen from the first frame (L39); the
+    // read below only brings them up to date.
+    final held = _repo.peekNotes();
+    if (held != null) _applyNotes(held);
+    _serverRead = _load();
   }
+
+  /// The first read of the server, which a save typed before it waits for.
+  Future<void>? _serverRead;
 
   _SplitNoteContent _splitNoteContent(String text) {
     final normalized = text.replaceAll('\r\n', '\n');
@@ -100,7 +128,7 @@ class _NotesScreenState extends State<NotesScreen> {
     }
 
     final firstLine = lines[firstNonEmptyIndex].trim();
-    if (!firstLine.startsWith('#')) {
+    if (!_startsWithTagChar(firstLine)) {
       return _SplitNoteContent(tagLine: '', body: normalized);
     }
 
@@ -115,12 +143,15 @@ class _NotesScreenState extends State<NotesScreen> {
   String _normalizeTagLine(String raw) {
     final cleaned = raw.trim().replaceAll(RegExp(r'\s+'), '');
     if (cleaned.isEmpty) return '';
-    return cleaned.startsWith('#') ? cleaned : '#$cleaned';
+    return _startsWithTagChar(cleaned) ? cleaned : "@$cleaned";
   }
 
   String _composeNoteContent() {
-    final tagLine = _normalizeTagLine(_tagEditor.text);
-    final body = _editor.text.trimRight();
+    // The tag lives as the first line of the main editor, so split it back out
+    // and reassemble in canonical order: tag, photo, body.
+    final split = _splitNoteContent(_editor.text);
+    final tagLine = _normalizeTagLine(split.tagLine);
+    final body = split.body.trimRight();
     final photoPath = _notePhotoPath;
     final photoLine = (photoPath != null && photoPath.trim().isNotEmpty)
         ? '$_photoTokenPrefix${photoPath.trim()}$_photoTokenSuffix'
@@ -137,24 +168,60 @@ class _NotesScreenState extends State<NotesScreen> {
   void dispose() {
     _autosaveDebounce?.cancel();
     _editor.removeListener(_onEditorChanged);
-    _tagEditor.removeListener(_onEditorChanged);
     _editor.dispose();
-    _tagEditor.dispose();
     _search.dispose();
     _editorFocus.dispose();
     super.dispose();
   }
 
   Future<void> _load({String? preferredSelectedId}) async {
-    if (mounted) setState(() => _loading = true);
+    // Only the first read, with nothing on screen yet, holds the editor: a
+    // refresh behind the device's copy leaves the user typing.
+    if (mounted && !_hasLoaded) setState(() => _loading = true);
 
-    final notes = await _repo.getNotes();
-    notes.sort(
-      (a, b) => _effectiveUpdateDate(b).compareTo(_effectiveUpdateDate(a)),
-    );
+    final List<Note> notes;
+    try {
+      notes = await _repo.getNotes();
+      _networkRead = true;
+    } catch (error) {
+      AppLogger.warning('Could not read the notes. $error');
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _hasLoaded = true;
+        });
+      }
+      return;
+    }
 
     if (!mounted) return;
+    final kept = _composeNoteContent() != _lastSavedText;
+    setState(
+      () => _applyNotes(
+        notes,
+        preferredSelectedId: preferredSelectedId,
+        fromServer: true,
+      ),
+    );
+    // What the user typed over the copy was kept because the server holds the
+    // same note: it is saved now.
+    if (kept && _composeNoteContent() != _lastSavedText) _onEditorChanged();
+  }
 
+  /// Puts [held] on screen, newest first, and the selected note in the editor.
+  /// A note the user is editing keeps what they typed: a refresh landing while
+  /// they write must not take it back.
+  void _applyNotes(
+    List<Note> held, {
+    String? preferredSelectedId,
+    bool fromServer = false,
+  }) {
+    // A copy: offline with no cache the repository answers a const empty list,
+    // which cannot be sorted.
+    final notes = [...held]
+      ..sort(
+        (a, b) => _effectiveUpdateDate(b).compareTo(_effectiveUpdateDate(a)),
+      );
     Note? nextSelected;
     if (preferredSelectedId != null && preferredSelectedId.isNotEmpty) {
       for (final note in notes) {
@@ -175,13 +242,19 @@ class _NotesScreenState extends State<NotesScreen> {
     final filtered = _filteredNotesFrom(notes);
     nextSelected ??= filtered.isNotEmpty ? filtered.first : null;
 
-    setState(() {
-      _notes = notes;
-      _selected = nextSelected;
-      _loading = false;
-    });
-
-    _setEditorFromSelected();
+    // Typing is kept only over the note as the server holds it: if the server
+    // has a newer text (written on another device), that text wins.
+    final editing =
+        _hasLoaded &&
+        nextSelected?.id == _selected?.id &&
+        _composeNoteContent() != _lastSavedText &&
+        (!fromServer ||
+            (nextSelected?.content ?? '') == (_selected?.content ?? ''));
+    _notes = notes;
+    _selected = nextSelected;
+    _loading = false;
+    _hasLoaded = true;
+    if (!editing) _setEditorFromSelected();
   }
 
   void _onEditorChanged() {
@@ -197,6 +270,13 @@ class _NotesScreenState extends State<NotesScreen> {
     _autosaveDebounce?.cancel();
     _autosaveDebounce = null;
 
+    // Nothing is saved before the server has been read once: the note on
+    // screen may be this device's older copy of it. What was typed waits for
+    // that read, then is saved, or given up if the server holds a newer text.
+    if (!_networkRead) {
+      await _serverRead;
+      if (!mounted) return;
+    }
     if (_loading || _saving) return;
     final text = _composeNoteContent();
     final trimmed = text.trim();
@@ -204,15 +284,17 @@ class _NotesScreenState extends State<NotesScreen> {
 
     if (_selected == null) {
       if (trimmed.isEmpty) return;
-      final premiumCheck = await _premiumRepository.canCreateNote();
-      if (!premiumCheck.allowed) {
-        await _showPremiumBlocked(premiumCheck);
+      if (!_canWriteNotes) {
+        await _showNotesPaywall();
         return;
       }
       setState(() => _saving = true);
       try {
         final createdId = await _repo.createNote(title, text);
         await _load(preferredSelectedId: createdId);
+      } catch (error) {
+        if (!isPlanLimitRefusal(error)) rethrow;
+        await _showNotesPaywall();
       } finally {
         if (mounted) setState(() => _saving = false);
       }
@@ -251,11 +333,14 @@ class _NotesScreenState extends State<NotesScreen> {
     }
   }
 
-  Future<void> _showPremiumBlocked(PremiumCheckResult result) async {
+  bool get _canWriteNotes =>
+      context.read<EntitlementController>().can(PaidFeature.notes);
+
+  Future<void> _showNotesPaywall() async {
     if (_showingPremiumDialog || !mounted) return;
     _showingPremiumDialog = true;
     try {
-      await showPremiumGateDialog(context, result);
+      await showPaywall(context, feature: PaidFeature.notes);
     } finally {
       _showingPremiumDialog = false;
     }
@@ -275,18 +360,8 @@ class _NotesScreenState extends State<NotesScreen> {
     _writingEditorProgrammatically = false;
   }
 
-  void _setTagText(String value) {
-    _writingEditorProgrammatically = true;
-    _tagEditor.value = TextEditingValue(
-      text: value,
-      selection: TextSelection.collapsed(offset: value.length),
-    );
-    _writingEditorProgrammatically = false;
-  }
-
   void _setEditorFromSelected() {
     if (_selected == null) {
-      _setTagText('');
       _setEditorText('');
       _notePhotoPath = null;
       _lastSavedText = '';
@@ -296,8 +371,13 @@ class _NotesScreenState extends State<NotesScreen> {
 
     final rawText = _selected!.content ?? '';
     final parsed = _parseNoteContent(rawText);
-    _setTagText(parsed.tagLine);
-    _setEditorText(parsed.body);
+    // Keep the tag as the first line of the editable text so it stays visible
+    // and editable — it used to be hidden away in a non-rendered controller,
+    // which is why cleanly-tagged notes "lost" their @tag on reopen.
+    final editorText = parsed.tagLine.isNotEmpty
+        ? '${parsed.tagLine}\n\n${parsed.body}'
+        : parsed.body;
+    _setEditorText(editorText);
     _notePhotoPath = parsed.photoPath;
     _lastSavedText = _composeNoteContent();
     _lastSavedTitle = _selected!.title ?? _deriveTitleFrom(_lastSavedText);
@@ -305,10 +385,9 @@ class _NotesScreenState extends State<NotesScreen> {
 
   Future<void> _newNoteDraft() async {
     await _flushAutosaveIfPending();
-    if (!mounted || _saving) return;
-    final premiumCheck = await _premiumRepository.canCreateNote();
-    if (!premiumCheck.allowed) {
-      await _showPremiumBlocked(premiumCheck);
+    if (!mounted || _saving || !_hasLoaded) return;
+    if (!_canWriteNotes) {
+      await _showNotesPaywall();
       return;
     }
     setState(() => _saving = true);
@@ -324,6 +403,9 @@ class _NotesScreenState extends State<NotesScreen> {
       await _load(preferredSelectedId: createdId);
       if (!mounted) return;
       _editorFocus.requestFocus();
+    } catch (error) {
+      if (!isPlanLimitRefusal(error)) rethrow;
+      await _showNotesPaywall();
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -332,33 +414,47 @@ class _NotesScreenState extends State<NotesScreen> {
   Future<void> _confirmDeleteSelected() async {
     final note = _selected;
     if (note == null) return;
-    final title = (note.title ?? '').trim();
+    final isFr = context
+        .read<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
+    // 'Untitled' is the default title stored in the database. Only its
+    // display is translated; the stored value stays as it is.
+    final rawTitle = (note.title ?? '').trim();
+    final title = rawTitle == 'Untitled'
+        ? context.read<LanguageProvider>().t('notes_untitled')
+        : rawTitle;
     final content = (note.content ?? '').trim();
     final preview = title.isNotEmpty
         ? title
-        : (content.isNotEmpty ? content.split('\n').first : 'this note');
+        : (content.isNotEmpty
+              ? content.split('\n').first
+              : (isFr ? 'cette note' : 'this note'));
     final shortPreview = preview.length > 60
         ? '${preview.substring(0, 60)}…'
         : preview;
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Delete note?'),
+        title: Text(isFr ? 'Supprimer la note ?' : 'Delete note?'),
         content: Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text(
-            '"$shortPreview"\n\nThis action cannot be undone.',
+            isFr
+                ? '"$shortPreview"\n\nCette action est irréversible.'
+                : '"$shortPreview"\n\nThis action cannot be undone.',
             style: const TextStyle(height: 1.35),
           ),
         ),
         actions: [
           CupertinoDialogAction(
-            child: const Text('Cancel'),
+            child: Text(isFr ? 'Annuler' : 'Cancel'),
             onPressed: () => Navigator.of(ctx).pop(false),
           ),
           CupertinoDialogAction(
             isDestructiveAction: true,
-            child: const Text('Delete'),
+            child: Text(isFr ? 'Supprimer' : 'Delete'),
             onPressed: () => Navigator.of(ctx).pop(true),
           ),
         ],
@@ -442,7 +538,6 @@ class _NotesScreenState extends State<NotesScreen> {
       setState(() {
         _selected = null;
       });
-      _setTagText('');
       _setEditorText('');
       return;
     }
@@ -472,12 +567,12 @@ class _NotesScreenState extends State<NotesScreen> {
           line.endsWith(_photoTokenSuffix)) {
         continue;
       }
-      if (!line.startsWith('#')) {
+      if (!_startsWithTagChar(line)) {
         return line.length > 80 ? line.substring(0, 80) : line;
       }
     }
 
-    final fallback = lines.first.startsWith('#')
+    final fallback = _startsWithTagChar(lines.first)
         ? lines.first.substring(1)
         : lines.first;
     return fallback.length > 80 ? fallback.substring(0, 80) : fallback;
@@ -683,203 +778,373 @@ class _NotesScreenState extends State<NotesScreen> {
     if (text.isEmpty) return _t('notes_untitled');
     final firstLine = text.split('\n').first.trim();
     if (firstLine.isEmpty) return _t('notes_untitled');
-    return firstLine.startsWith('#') ? firstLine.substring(1) : firstLine;
+    return _startsWithTagChar(firstLine) ? firstLine.substring(1) : firstLine;
   }
 
   @override
   Widget build(BuildContext context) {
     context.watch<ThemeProvider>();
-    final tagTree = _tagTree();
-    final selected = _selected;
+    final isFr = context
+        .watch<LanguageProvider>()
+        .languageCode
+        .toLowerCase()
+        .startsWith('fr');
     final screenWidth = MediaQuery.sizeOf(context).width;
     final sidebarWidth = (screenWidth * 0.26).clamp(118.0, 164.0);
 
     return CupertinoPageScaffold(
       backgroundColor: AppColors.background,
       child: AmbientBackdrop(
-        child: _loading
-            ? Center(
-                child: CupertinoActivityIndicator(
-                  color: AppColors.primaryOrange,
-                ),
-              )
-            : SafeArea(
-                child: Column(
-                  children: [
-                    _topBar(),
-                    if (_searchOpen) _searchBar(),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          _leftSidebar(tagTree, width: sidebarWidth),
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                12,
-                                10,
-                                12,
-                                10,
-                              ),
-                              child: Stack(
-                                children: [
-                                  GlassCard(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      18,
-                                      14,
-                                      18,
-                                      14,
-                                    ),
-                                    borderRadius: 18,
-                                    border: Border.all(
-                                      color: AppColors.border.withValues(
-                                        alpha: 0.30,
-                                      ),
-                                      width: 0.5,
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Text(
-                                              'Last Edit: ${DateFormat('MMM d').format(selected == null ? DateTime.now() : _effectiveUpdateDate(selected))}',
-                                              style: AppTypography.body
-                                                  .copyWith(
-                                                    fontSize: 13,
-                                                    color:
-                                                        AppColors.tertiaryLabel,
-                                                    fontWeight: FontWeight.w500,
-                                                  ),
-                                            ),
-                                            const Spacer(),
-                                            if (_saving)
-                                              Text(
-                                                'Saving...',
-                                                style: AppTypography.mono
-                                                    .copyWith(
-                                                      fontSize: 10,
-                                                      color: AppColors
-                                                          .primaryOrange,
-                                                    ),
-                                              ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 10),
-                                        if (_notePhotoPath != null)
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                              bottom: 10,
-                                            ),
-                                            child: _NotePhotoBanner(
-                                              path: _notePhotoPath!,
-                                              onTap: () =>
-                                                  _openNotePhotoFullScreen(
-                                                    _notePhotoPath!,
-                                                  ),
-                                              onRemove: _removePhotoFromNote,
-                                            ),
-                                          ),
-                                        Expanded(
-                                          child: CupertinoTextField(
-                                            controller: _editor,
-                                            focusNode: _editorFocus,
-                                            expands: true,
-                                            maxLines: null,
-                                            textAlignVertical:
-                                                TextAlignVertical.top,
-                                            placeholder:
-                                                '#work/meeting\n\nWrite your note...',
-                                            style: AppTypography.mono.copyWith(
-                                              fontSize: 28,
-                                              color: AppColors.label,
-                                              height: 1.3,
-                                            ),
-                                            placeholderStyle: AppTypography.mono
-                                                .copyWith(
-                                                  fontSize: 24,
-                                                  color: AppColors.tertiaryLabel
-                                                      .withValues(alpha: 0.65),
-                                                  height: 1.3,
-                                                ),
-                                            decoration: null,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Positioned(
-                                    top: 12,
-                                    right: 12,
-                                    child: GestureDetector(
-                                      onTap: selected == null
-                                          ? null
-                                          : _confirmDeleteSelected,
-                                      child: Opacity(
-                                        opacity: selected == null ? 0.35 : 1,
-                                        child: Container(
-                                          width: 40,
-                                          height: 40,
-                                          decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                            color: AppColors.backgroundLight
-                                                .withValues(alpha: 0.72),
-                                            border: Border.all(
-                                              color: AppColors.border
-                                                  .withValues(alpha: 0.30),
-                                              width: 0.5,
-                                            ),
-                                          ),
-                                          child: Icon(
-                                            CupertinoIcons.delete,
-                                            color: AppColors.tertiaryLabel,
-                                            size: 18,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  Positioned(
-                                    bottom: 10,
-                                    left: 10,
-                                    child: GestureDetector(
-                                      onTap: _pickPhotoForNote,
-                                      child: Container(
-                                        width: 46,
-                                        height: 46,
-                                        decoration: BoxDecoration(
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                          color: AppColors.backgroundLight
-                                              .withValues(alpha: 0.72),
-                                          border: Border.all(
-                                            color: AppColors.border
-                                                .withValues(alpha: 0.30),
-                                            width: 0.5,
-                                          ),
-                                        ),
-                                        child: Icon(
-                                          CupertinoIcons
-                                              .photo_on_rectangle,
-                                          color: AppColors.secondaryLabel,
-                                          size: 22,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+        child: SafeArea(
+          child: Column(
+            children: [
+              _topBar(),
+              if (_searchOpen) _searchBar(),
+              Expanded(
+                child: SkeletonSwap(
+                  loading: !_hasLoaded,
+                  skeleton: (_) => _workspace(
+                    sidebar: _sidebarSkeleton(width: sidebarWidth),
+                    editor: _editorPane(loading: true, isFr: isFr),
+                  ),
+                  child: (_) => _workspace(
+                    sidebar: _leftSidebar(_tagTree(), width: sidebarWidth),
+                    editor: _editorPane(loading: false, isFr: isFr),
+                  ),
                 ),
               ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The sidebar (which folds away) next to the editor.
+  Widget _workspace({required Widget sidebar, required Widget editor}) {
+    return Row(
+      children: [
+        AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          child: _sidebarCollapsed ? const SizedBox.shrink() : sidebar,
+        ),
+        Expanded(child: editor),
+      ],
+    );
+  }
+
+  /// The editor card. While [loading] (notes not read yet) the card, its
+  /// buttons and its frame are real; the date and the text are bones shaped
+  /// like a note: a tag line, a blank line, then a paragraph.
+  Widget _editorPane({required bool loading, required bool isFr}) {
+    final selected = _selected;
+    final dateStyle = AppTypography.body.copyWith(
+      fontSize: 13,
+      color: AppColors.tertiaryLabel,
+      fontWeight: FontWeight.w500,
+    );
+    final textStyle = AppTypography.mono.copyWith(
+      fontSize: 17,
+      color: AppColors.label,
+      height: 1.35,
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Stack(
+        children: [
+          GlassCard(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+            borderRadius: 18,
+            border: Border.all(
+              color: AppColors.border.withValues(alpha: 0.30),
+              width: 0.5,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (loading)
+                      Bone.text(dateStyle, width: 112)
+                    else
+                      Text(
+                        _t('l16b_notes_last_edit').replaceAll(
+                          '{date}',
+                          _formatCompactDate(
+                            selected == null
+                                ? DateTime.now()
+                                : _effectiveUpdateDate(selected),
+                          ),
+                        ),
+                        style: dateStyle,
+                      ),
+                    const Spacer(),
+                    if (_saving)
+                      Text(
+                        isFr ? 'Enregistrement...' : 'Saving...',
+                        style: AppTypography.mono.copyWith(
+                          fontSize: 10,
+                          color: AppColors.primaryOrange,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (!loading && _notePhotoPath != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _NotePhotoBanner(
+                      path: _notePhotoPath!,
+                      onTap: () => _openNotePhotoFullScreen(_notePhotoPath!),
+                      onRemove: _removePhotoFromNote,
+                    ),
+                  ),
+                Expanded(
+                  child: loading
+                      // The text field's own inset, so the bones sit where
+                      // its lines will.
+                      ? Padding(
+                          padding: const EdgeInsets.all(7),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              FractionallySizedBox(
+                                widthFactor: 0.34,
+                                child: Bone.text(textStyle),
+                              ),
+                              SizedBox(height: textStyle.fontSize! * 1.35),
+                              for (final width in _noteLineWidths)
+                                FractionallySizedBox(
+                                  widthFactor: width,
+                                  child: Bone.text(textStyle),
+                                ),
+                            ],
+                          ),
+                        )
+                      : CupertinoTextField(
+                          controller: _editor,
+                          focusNode: _editorFocus,
+                          expands: true,
+                          maxLines: null,
+                          textAlignVertical: TextAlignVertical.top,
+                          placeholder:
+                              '${_t('l16b_notes_example_tag')}\n\n${_t('l16b_notes_write_placeholder')}',
+                          style: textStyle,
+                          placeholderStyle: AppTypography.mono.copyWith(
+                            fontSize: 17,
+                            color: AppColors.tertiaryLabel.withValues(
+                              alpha: 0.65,
+                            ),
+                            height: 1.3,
+                          ),
+                          decoration: null,
+                        ),
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            top: 12,
+            right: 12,
+            child: GestureDetector(
+              onTap: loading || selected == null
+                  ? null
+                  : _confirmDeleteSelected,
+              child: Opacity(
+                opacity: !loading && selected == null ? 0.35 : 1,
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    color: AppColors.backgroundLight.withValues(alpha: 0.72),
+                    border: Border.all(
+                      color: AppColors.border.withValues(alpha: 0.30),
+                      width: 0.5,
+                    ),
+                  ),
+                  child: Icon(
+                    CupertinoIcons.delete,
+                    color: AppColors.tertiaryLabel,
+                    size: 18,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: 10,
+            left: 10,
+            child: GestureDetector(
+              onTap: loading ? null : _pickPhotoForNote,
+              child: Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  color: AppColors.backgroundLight.withValues(alpha: 0.72),
+                  border: Border.all(
+                    color: AppColors.border.withValues(alpha: 0.30),
+                    width: 0.5,
+                  ),
+                ),
+                child: Icon(
+                  CupertinoIcons.photo_on_rectangle,
+                  color: AppColors.secondaryLabel,
+                  size: 22,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Lengths of the placeholder body lines of a note, as a share of the
+  /// editor: uneven, like a real paragraph.
+  static const _noteLineWidths = [0.94, 0.82, 0.9, 0.56];
+
+  /// Lengths of the placeholder note titles and tag names in the sidebar.
+  static const _sidebarTitleWidths = [0.86, 0.62, 0.78, 0.5];
+
+  /// The sidebar before the notes are read: the section and folder rows are
+  /// real; the recent notes and the tags are bones.
+  Widget _sidebarSkeleton({required double width}) {
+    final tagStyle = AppTypography.mono.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w700,
+    );
+    final countStyle = AppTypography.mono.copyWith(fontSize: 11);
+    return Container(
+      width: width,
+      decoration: BoxDecoration(
+        color: AppColors.sectionBackground.withValues(alpha: 0.5),
+        border: Border(right: BorderSide(color: AppColors.border, width: 1)),
+      ),
+      child: ListView(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(6, 8, 6, 10),
+        children: [
+          _sectionHeader(
+            label: _t('notes_recent'),
+            expanded: _recentExpanded,
+            onTap: () => setState(() => _recentExpanded = !_recentExpanded),
+          ),
+          if (_recentExpanded) ...[
+            const SizedBox(height: 8),
+            for (final titleWidth in _sidebarTitleWidths)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _recentTile(note: null, boneWidth: titleWidth),
+              ),
+            const SizedBox(height: 6),
+          ],
+          Container(
+            height: 0.5,
+            color: AppColors.border.withValues(alpha: 0.22),
+          ),
+          const SizedBox(height: 8),
+          _folderRow(
+            label: _t('notes_all_notes'),
+            selected: _filterKind == _NotesFilterKind.all,
+            onTap: () async {},
+          ),
+          const SizedBox(height: 4),
+          for (final tagWidth in _sidebarTitleWidths.take(2))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: SizedBox(
+                height: 38,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: FractionallySizedBox(
+                            widthFactor: tagWidth * 0.8,
+                            child: Bone.text(tagStyle),
+                          ),
+                        ),
+                      ),
+                      Bone.text(countStyle, width: 8),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Container(
+            height: 0.5,
+            color: AppColors.border.withValues(alpha: 0.22),
+          ),
+          const SizedBox(height: 8),
+          _folderRow(
+            label: _t('notes_no_tag'),
+            selected: _filterKind == _NotesFilterKind.untagged,
+            onTap: () async {},
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// One recent note in the sidebar. Without a [note] (notes not read yet)
+  /// its title and date are bones, the title [boneWidth] of the tile long.
+  Widget _recentTile({required Note? note, double boneWidth = 0.8}) {
+    final active = note != null && _selected?.id == note.id;
+    final titleStyle = AppTypography.mono.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w800,
+      color: active
+          ? _selectionText
+          : AppColors.secondaryLabel.withValues(alpha: 0.86),
+    );
+    final dateStyle = AppTypography.mono.copyWith(
+      fontSize: 10,
+      color: AppColors.tertiaryLabel,
+    );
+    return Container(
+      height: 62,
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 7),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        color: active ? _selectionBg : AppColors.pillBackground,
+        border: Border.all(
+          color: active
+              ? _selectionBorder
+              : AppColors.border.withValues(alpha: 0.30),
+          width: 0.5,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (note == null)
+            FractionallySizedBox(
+              widthFactor: boneWidth,
+              child: Bone.text(titleStyle),
+            )
+          else
+            Text(
+              _compactTitle(note),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: titleStyle,
+            ),
+          const SizedBox(height: 4),
+          if (note == null)
+            Bone.text(dateStyle, width: 34)
+          else
+            Text(
+              _formatCompactDate(_effectiveUpdateDate(note)),
+              style: dateStyle,
+            ),
+        ],
       ),
     );
   }
@@ -896,6 +1161,12 @@ class _NotesScreenState extends State<NotesScreen> {
               if (!mounted) return;
               context.go('/home');
             },
+          ),
+          const SizedBox(width: 10),
+          _iconButton(
+            icon: CupertinoIcons.sidebar_left,
+            onTap: () =>
+                setState(() => _sidebarCollapsed = !_sidebarCollapsed),
           ),
           const Spacer(),
           Text(
@@ -954,60 +1225,17 @@ class _NotesScreenState extends State<NotesScreen> {
           ),
           if (_recentExpanded) ...[
             const SizedBox(height: 8),
-            ..._recentNotes.map((note) {
-              final active = _selected?.id == note.id;
-              return Padding(
+            ..._recentNotes.map(
+              (note) => Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _PressableSurface(
                   onTap: () => _selectNote(note),
                   pressedScale: 0.98,
                   borderRadius: 12,
-                  child: Container(
-                    height: 62,
-                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 7),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      color: active ? _selectionBg : AppColors.pillBackground,
-                      border: Border.all(
-                        color: active
-                            ? _selectionBorder
-                            : AppColors.border.withValues(alpha: 0.30),
-                        width: 0.5,
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _compactTitle(note),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.mono.copyWith(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                            color: active
-                                ? _selectionText
-                                : AppColors.secondaryLabel.withValues(
-                                    alpha: 0.86,
-                                  ),
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          DateFormat(
-                            'MMM d',
-                          ).format(_effectiveUpdateDate(note)),
-                          style: AppTypography.mono.copyWith(
-                            fontSize: 10,
-                            color: AppColors.tertiaryLabel,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                  child: _recentTile(note: note),
                 ),
-              );
-            }),
+              ),
+            ),
             const SizedBox(height: 6),
           ],
           Container(

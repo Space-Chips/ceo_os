@@ -25,6 +25,9 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:provider/provider.dart';
+
+import '../core/providers/language_provider.dart';
 
 class BlockedAppTokenLabel extends StatelessWidget {
   final String payload;
@@ -53,8 +56,11 @@ class BlockedAppTokenLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final title =
+        fallbackTitle ??
+        context.watch<LanguageProvider>().t('l16b_selected_app');
     if (!Platform.isIOS) {
-      return Text(fallbackTitle ?? 'Selected app');
+      return Text(title);
     }
     return SizedBox(
       height: height,
@@ -62,7 +68,7 @@ class BlockedAppTokenLabel extends StatelessWidget {
         viewType: 'com.ceoos.app/blocked_app_token_label',
         creationParams: <String, dynamic>{
           'payload': payload,
-          'fallbackTitle': fallbackTitle ?? 'Selected app',
+          'fallbackTitle': title,
           if (textColorHex != null) 'textColorHex': textColorHex,
           'isDarkTheme': isDarkTheme,
           'showIcon': showIcon,
@@ -97,8 +103,11 @@ class BlockedWebsiteTokenLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final title =
+        fallbackTitle ??
+        context.watch<LanguageProvider>().t('l16_selected_website');
     if (!Platform.isIOS) {
-      return Text(fallbackTitle ?? 'Selected website');
+      return Text(title);
     }
     return SizedBox(
       height: height,
@@ -106,7 +115,7 @@ class BlockedWebsiteTokenLabel extends StatelessWidget {
         viewType: 'com.ceoos.app/blocked_website_token_label',
         creationParams: <String, dynamic>{
           'payload': payload,
-          'fallbackTitle': fallbackTitle ?? 'Selected website',
+          'fallbackTitle': title,
           if (textColorHex != null) 'textColorHex': textColorHex,
           'isDarkTheme': isDarkTheme,
           'showIcon': showIcon,

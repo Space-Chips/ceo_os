@@ -1,8 +1,10 @@
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
+import 'package:provider/provider.dart';
 
 import '../../../components/glass_card.dart';
+import '../../../core/providers/language_provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../control_center_setup_models.dart';
@@ -14,6 +16,24 @@ class FlyToSlotOverlay {
     required Rect from,
     required Rect to,
     required ControlCenterItem item,
+  }) {
+    return flyWidget(
+      context: context,
+      vsync: vsync,
+      from: from,
+      to: to,
+      ghost: _GhostCard(item: item),
+    );
+  }
+
+  /// Flies [ghost], a stand-in for whatever was picked, from [from] to [to] over
+  /// everything on screen, then takes it away.
+  static Future<void> flyWidget({
+    required BuildContext context,
+    required TickerProvider vsync,
+    required Rect from,
+    required Rect to,
+    required Widget ghost,
   }) async {
     final overlay = Overlay.of(context);
 
@@ -36,18 +56,18 @@ class FlyToSlotOverlay {
         final height = lerpDouble(from.height, to.height, t)!;
         final opacity = (1.0 - (t * 0.2)).clamp(0.0, 1.0);
         final scale = lerpDouble(1.0, 0.98, t)!;
-        return IgnorePointer(
-          child: Positioned(
-            left: left,
-            top: top,
-            width: width,
-            height: height,
+        // Positioned has to be a direct child of the overlay's stack. Wrapped in
+        // anything else it trips an assertion on every frame of the flight, and
+        // the ghost flickers over the whole screen. The pass-through goes inside.
+        return Positioned(
+          left: left,
+          top: top,
+          width: width,
+          height: height,
+          child: IgnorePointer(
             child: Opacity(
               opacity: opacity,
-              child: Transform.scale(
-                scale: scale,
-                child: _GhostCard(item: item),
-              ),
+              child: Transform.scale(scale: scale, child: ghost),
             ),
           ),
         );
@@ -83,7 +103,7 @@ class _GhostCard extends StatelessWidget {
           Icon(item.icon, color: AppColors.accentIcon, size: 22),
           const SizedBox(height: 10),
           Text(
-            item.title,
+            item.localizedTitle(context.watch<LanguageProvider>()),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: AppTypography.footnote.copyWith(

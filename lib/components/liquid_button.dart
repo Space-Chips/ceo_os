@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/cupertino.dart';
 
 import '../core/theme/app_colors.dart';
@@ -26,7 +24,7 @@ class LiquidButton extends StatefulWidget {
     this.fullWidth = false,
     this.gradient,
     this.height = 52,
-    this.borderRadius = 16,
+    this.borderRadius = 18,
   });
 
   @override
@@ -61,121 +59,108 @@ class _LiquidButtonState extends State<LiquidButton>
 
   @override
   Widget build(BuildContext context) {
-    final disabled = widget.onPressed == null || widget.isLoading;
-    final colors =
-        widget.gradient ?? [AppColors.focusPrimary, AppColors.focusSecondary];
+    // Loading keeps the button's fill: the press was taken, the button is
+    // working. Only a button with nothing to do is drawn switched off.
+    final disabled = widget.onPressed == null;
+    final busy = disabled || widget.isLoading;
+    final colors = widget.gradient ?? AppColors.primaryActionFill;
+    final fill = disabled
+        ? [
+            AppColors.label.withValues(alpha: 0.10),
+            AppColors.label.withValues(alpha: 0.07),
+          ]
+        : colors;
+    final ink = disabled ? AppColors.tertiaryLabel : AppColors.inkOn(colors);
     final textStyle =
         widget.labelStyle ??
-        AppTypography.callout.copyWith(fontWeight: FontWeight.w600);
+        AppTypography.callout.copyWith(
+          fontWeight: FontWeight.w600,
+          letterSpacing: -0.2,
+        );
     final radius = BorderRadius.circular(widget.borderRadius);
 
-    return GestureDetector(
-      onTapDown: disabled ? null : (_) => _controller.forward(),
-      onTapUp: disabled ? null : (_) => _controller.reverse(),
-      onTapCancel: disabled ? null : () => _controller.reverse(),
-      onTap: disabled ? null : widget.onPressed,
-      child: ScaleTransition(
-        scale: _scaleAnimation,
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 140),
-          opacity: disabled ? 0.55 : 1,
+    return Semantics(
+      button: true,
+      enabled: !busy,
+      child: GestureDetector(
+        onTapDown: busy ? null : (_) => _controller.forward(),
+        onTapUp: busy ? null : (_) => _controller.reverse(),
+        onTapCancel: busy ? null : () => _controller.reverse(),
+        onTap: busy ? null : widget.onPressed,
+        child: ScaleTransition(
+          scale: _scaleAnimation,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 140),
             curve: Curves.easeOutCubic,
             width: widget.fullWidth ? double.infinity : null,
             height: widget.height,
+            padding: widget.fullWidth
+                ? null
+                : const EdgeInsets.symmetric(horizontal: 22),
             decoration: BoxDecoration(
               borderRadius: radius,
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.glassShadow.withValues(alpha: 0.28),
-                  blurRadius: _pressed ? 9 : 15,
-                  offset: Offset(0, _pressed ? 3 : 8),
-                  spreadRadius: -8,
-                ),
-                if (!disabled)
-                  BoxShadow(
-                    color: colors.first.withValues(
-                      alpha: _pressed ? 0.16 : 0.24,
-                    ),
-                    blurRadius: _pressed ? 12 : 18,
-                    offset: const Offset(0, 8),
-                    spreadRadius: -12,
-                  ),
-              ],
+              // A solid key, lit from above: the same matter as the paywall's
+              // and Blackout's main buttons, so the app has one kind of main
+              // button and not a glass one beside two solid ones.
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: fill,
+              ),
+              boxShadow: disabled
+                  ? const []
+                  : [
+                      BoxShadow(
+                        color: AppColors.black.withValues(
+                          alpha: AppColors.isDark ? 0.34 : 0.14,
+                        ),
+                        blurRadius: _pressed ? 8 : 16,
+                        offset: Offset(0, _pressed ? 3 : 7),
+                        spreadRadius: -6,
+                      ),
+                    ],
             ),
             child: ClipRRect(
               borderRadius: radius,
-              child: BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: AppColors.isDark ? 8 : 4,
-                  sigmaY: AppColors.isDark ? 8 : 4,
-                ),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: disabled
-                          ? [AppColors.cardBackgroundAlt, AppColors.surface]
-                          : colors,
-                    ),
-                    borderRadius: radius,
-                    border: Border.all(
-                      color: disabled
-                          ? AppColors.border
-                          : AppColors.selectionOutline.withValues(alpha: 0.52),
-                      width: 1,
-                    ),
-                  ),
-                  child: Stack(
-                    children: [
-                      Positioned(
-                        top: 0,
-                        left: 8,
-                        right: 8,
-                        child: IgnorePointer(
-                          child: Container(
-                            height: 1,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(999),
-                              color: AppColors.white.withValues(alpha: 0.24),
-                            ),
-                          ),
+              child: Stack(
+                children: [
+                  if (!disabled)
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: IgnorePointer(
+                        child: Container(
+                          height: 1,
+                          color: AppColors.white.withValues(alpha: 0.32),
                         ),
                       ),
-                      Center(
-                        child: widget.isLoading
-                            ? CupertinoActivityIndicator(
-                                color: AppColors.onAccent,
-                              )
-                            : Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (widget.icon != null) ...[
-                                    Icon(
-                                      widget.icon,
-                                      color: disabled
-                                          ? AppColors.secondaryLabel
-                                          : AppColors.onAccent,
-                                      size: 18,
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  Text(
-                                    widget.label,
-                                    style: textStyle.copyWith(
-                                      color: disabled
-                                          ? AppColors.secondaryLabel
-                                          : AppColors.onAccent,
-                                    ),
-                                  ),
-                                ],
+                    ),
+                  Center(
+                    child: widget.isLoading
+                        ? CupertinoActivityIndicator(color: ink)
+                        : Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (widget.icon != null) ...[
+                                Icon(widget.icon, color: ink, size: 18),
+                                const SizedBox(width: 8),
+                              ],
+                              // A long localized label on a narrow phone
+                              // must shrink into the button, not spill out
+                              // of it.
+                              Flexible(
+                                child: Text(
+                                  widget.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textStyle.copyWith(color: ink),
+                                ),
                               ),
-                      ),
-                    ],
+                            ],
+                          ),
                   ),
-                ),
+                ],
               ),
             ),
           ),

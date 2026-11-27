@@ -8,6 +8,10 @@ import '../services/write_queue.dart';
 
 class TaskRepository {
   static const String _tasksCacheKey = 'tasks_v1';
+  static const String _eventsCacheKey = 'events_v1';
+
+  /// The lists a new account starts with, empty (see [OfflineCache]).
+  static const List<String> deviceCopyKeys = [_tasksCacheKey, _eventsCacheKey];
 
   final SupabaseService _supabaseService;
 
@@ -18,6 +22,7 @@ class TaskRepository {
   String get _currentUserId => _client.auth.currentUser!.id;
 
   Future<List<ParetoTask>> getTasks({bool includeCompleted = false}) async {
+    final owner = OfflineCache.owner;
     try {
       dynamic query = _client
           .from('pareto_tasks')
@@ -34,9 +39,11 @@ class TaskRepository {
           .map((m) => m.cast<String, dynamic>())
           .toList(growable: false);
 
-      // Cache the full raw set (incl. completed when we just fetched them) so
-      // the offline read can answer either flavour from the same snapshot.
-      await OfflineCache.writeList(_tasksCacheKey, raw);
+      // The device keeps the whole set, completed tasks included: a read of
+      // the open ones only must not overwrite it with half of it.
+      if (includeCompleted) {
+        await OfflineCache.writeList(_tasksCacheKey, raw, owner: owner);
+      }
 
       return raw.map(ParetoTask.fromJson).toList(growable: false);
     } catch (_) {
@@ -48,6 +55,11 @@ class TaskRepository {
       return tasks.where((t) => !t.completed).toList(growable: false);
     }
   }
+
+  /// Every task the device holds, completed ones included. Null when it holds
+  /// none (see [OfflineCache]).
+  List<ParetoTask>? peekTasks() =>
+      OfflineCache.peekTypedList(_tasksCacheKey, ParetoTask.fromJson);
 
   Future<void> uncompleteTask(String taskId) async {
     const payload = {'completed': false, 'completed_date': null};
@@ -82,6 +94,15 @@ class TaskRepository {
         type: WriteOpType.delete,
         match: match,
       );
+    }
+    // The device's copy loses it too, or the next opening would show it again
+    // until the server is read (L39).
+    final held = OfflineCache.peekList(_tasksCacheKey);
+    if (held != null) {
+      await OfflineCache.writeList(_tasksCacheKey, [
+        for (final row in held)
+          if (row['id'] != taskId) row,
+      ]);
     }
   }
 
@@ -194,12 +215,10 @@ class TaskRepository {
   Future<void> _optimisticallyAppendTaskToCache(
     Map<String, dynamic> payload,
   ) async {
+    final owner = OfflineCache.owner;
     final cached = await OfflineCache.readList(_tasksCacheKey) ?? const [];
-    final next = [
-      ...cached,
-      Map<String, dynamic>.from(payload),
-    ];
-    await OfflineCache.writeList(_tasksCacheKey, next);
+    final next = [...cached, Map<String, dynamic>.from(payload)];
+    await OfflineCache.writeList(_tasksCacheKey, next, owner: owner);
   }
 
   Future<void> completeTask(String taskId) async {
@@ -256,6 +275,7 @@ class TaskRepository {
   // --- Events ---
 
   Future<List<CalendarEvent>> getAllEvents() async {
+    final owner = OfflineCache.owner;
     try {
       final cutoffDate = DateTime.now().subtract(const Duration(days: 30));
       final horizonDate = DateTime.now().add(const Duration(days: 740));
@@ -290,6 +310,11 @@ class TaskRepository {
         }
       }
 
+      await OfflineCache.writeList(
+        _eventsCacheKey,
+        merged.values.toList(growable: false),
+        owner: owner,
+      );
       final baseEvents = merged.values
           .map((data) => CalendarEvent.fromJson(data))
           .toList();
@@ -301,7 +326,24 @@ class TaskRepository {
       );
     } catch (e) {
       AppLogger.error('getting events', e);
-      return [];
+      // Unreachable server: the device's copy, never an emptied calendar.
+      return peekEvents() ?? [];
+    }
+  }
+
+  /// The events the device holds, recurring ones expanded as [getAllEvents]
+  /// expands them. Null when it holds none (see [OfflineCache]).
+  List<CalendarEvent>? peekEvents() {
+    final rows = OfflineCache.peekList(_eventsCacheKey);
+    if (rows == null) return null;
+    try {
+      return _expandRecurringEvents(
+        rows.map(CalendarEvent.fromJson).toList(),
+        cutoffDate: DateTime.now().subtract(const Duration(days: 30)),
+        horizonDate: DateTime.now().add(const Duration(days: 740)),
+      );
+    } catch (_) {
+      return null;
     }
   }
 

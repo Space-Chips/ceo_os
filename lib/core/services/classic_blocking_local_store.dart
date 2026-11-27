@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'offline_cache.dart';
+
 class ClassicBlockBinding {
   final String? nativeIdentifier;
   final String? nativePayload;
@@ -31,6 +33,20 @@ class ClassicBlockingLocalStore {
 
   Future<Map<String, ClassicBlockBinding>> loadAppBindings() async {
     return _loadBindings(_appBindingsKey);
+  }
+
+  /// The bindings, read from memory for a page's first frame (L39). Null only
+  /// before the preferences are loaded (see [OfflineCache.warmUp]).
+  Map<String, ClassicBlockBinding>? peekAppBindings() =>
+      _peekBindings(_appBindingsKey);
+
+  Map<String, ClassicBlockBinding>? peekWebsiteBindings() =>
+      _peekBindings(_websiteBindingsKey);
+
+  Map<String, ClassicBlockBinding>? _peekBindings(String key) {
+    final prefs = OfflineCache.memory;
+    if (prefs == null) return null;
+    return _decodeBindings(prefs.getString(key));
   }
 
   Future<Map<String, ClassicBlockBinding>> loadWebsiteBindings() async {
@@ -75,17 +91,12 @@ class ClassicBlockingLocalStore {
     await _removeBinding(_websiteBindingsKey, rowId);
   }
 
-  Future<void> prune({
-    required Set<String> appIds,
-    required Set<String> websiteIds,
-  }) async {
-    await _pruneBindings(_appBindingsKey, appIds);
-    await _pruneBindings(_websiteBindingsKey, websiteIds);
-  }
-
   Future<Map<String, ClassicBlockBinding>> _loadBindings(String key) async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(key);
+    return _decodeBindings(prefs.getString(key));
+  }
+
+  static Map<String, ClassicBlockBinding> _decodeBindings(String? raw) {
     if (raw == null || raw.trim().isEmpty) return const {};
     try {
       final decoded = jsonDecode(raw);
@@ -128,20 +139,6 @@ class ClassicBlockingLocalStore {
       key,
       jsonEncode(
         mutable.map((bindingKey, value) => MapEntry(bindingKey, value.toJson())),
-      ),
-    );
-  }
-
-  Future<void> _pruneBindings(String key, Set<String> validIds) async {
-    final prefs = await SharedPreferences.getInstance();
-    final bindings = await _loadBindings(key);
-    final pruned = Map<String, ClassicBlockBinding>.fromEntries(
-      bindings.entries.where((entry) => validIds.contains(entry.key)),
-    );
-    await prefs.setString(
-      key,
-      jsonEncode(
-        pruned.map((bindingKey, value) => MapEntry(bindingKey, value.toJson())),
       ),
     );
   }

@@ -1,0 +1,4 @@
+<resources>
+    <string name="accessibility_service_description">WakeApp bloque les apps et les sites que tu choisis, et applique Blackout. Elle lit les apps affichées à l\'écran et l\'adresse des navigateurs. Ce qu\'elle lit reste sur ton appareil.</string>
+    <string name="blocking_channel_name">Blocage</string>
+</resources>
